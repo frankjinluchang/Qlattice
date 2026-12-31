@@ -54,9 +54,8 @@ Wilson lines/loops, and domain-wall fermion (DWF) QED inversions that are
 used in lattice QED calculations (e.g., for the muon g-2 HLbL contribution).
 
 The gauge-field and gauge-transformation file formats are specified separately:
-see the [gauge format summary](formats.md) for the NERSC, CPS 3x3, MILC and CPS
-gauge-transformation pages. Only the NERSC gauge-field format and the CPS
-gauge-transformation format currently have Python read/write APIs.
+see the [gauge format summary](formats.md) for the NERSC gauge-field and CPS
+gauge-transformation formats.
 
 ```python
 import qlat as q
@@ -98,10 +97,7 @@ uninitialized field).
 ### I/O
 
 `GaugeField` reads and writes the NERSC gauge-field format; the complete
-specification is in [gauge-nersc.md](formats/gauge-nersc.md). The read-only C++
-configuration loaders for the CPS 3x3 format
-([gauge-cps3x3.md](formats/gauge-cps3x3.md)) and the MILC format
-([gauge-milc.md](formats/gauge-milc.md)) have no Python wrappers.
+specification is in [gauge-nersc.md](formats/gauge-nersc.md).
 
 #### `save(path: str) -> int`
 

@@ -7,7 +7,7 @@ gauge-field, gauge-transform and compressed-eigenvector formats. The
 their own [qlat_utils formats](../qlat-utils/formats.md) summary and are only
 cross-referenced here.
 
-Each format has a dedicated specification page:
+Each format with a Python API has a dedicated specification page:
 
 ```{toctree}
 :maxdepth: 1
@@ -20,8 +20,6 @@ formats/field-selection
 formats/selected-points
 formats/points-selection
 formats/gauge-nersc
-formats/gauge-cps3x3
-formats/gauge-milc
 formats/gauge-cps-transform
 formats/compressed-eigen
 ```
@@ -52,8 +50,6 @@ The module APIs are documented separately in
 | Format / object | Write | Read | Mode | Byte order | Node grid / collective behavior |
 |---|---|---|---|---|---|
 | [NERSC gauge-field format](formats/gauge-nersc.md) | `GaugeField.save`/`save_nersc`; C++ `save_gauge_field` | `GaugeField.load`/`load_nersc`; C++ `load_gauge_field` | r/w | writer emits `IEEE64BIG`; reader accepts `IEEE64BIG` or `IEEE64LITTLE` | Geometry recorded in header; collective |
-| [CPS 3x3 gauge configuration format](formats/gauge-cps3x3.md) | — | `load_configuration(gf, ci)` with `conf_format="cps3x3"` (C++ only) | read-only | big-endian | Requires preinitialized geometry; no Python writer/reader |
-| [MILC gauge configuration format](formats/gauge-milc.md) | — | `load_configuration(gf, ci)` with `conf_format="milc"` (C++ only) | read-only | big-endian | Requires preinitialized geometry; no Python writer/reader |
 | [CPS gauge-transform format](formats/gauge-cps-transform.md) | `GaugeTransform.save_cps`; C++ `save_gauge_transform_cps` | `GaugeTransform.load_cps`; C++ `load_gauge_transform_cps` | r/w | writer emits `IEEE64BIG`; reader accepts `IEEE64BIG` or `IEEE64LITTLE` | Geometry recorded in header; collective |
 | Generic `GaugeTransform.save`/`load` | delegates to `Field.save`/`load` | delegates to `Field.save`/`load` | r/w | per Field target | No separate format; see the Field pages |
 
@@ -62,10 +58,8 @@ the payload byte count, excluding the NERSC header. The C++
 `load_configuration(GaugeField&, const ConfigurationInfo&)` sequence in
 `qlat/qlat/include/qlat/qlat-analysis.h` maps `conf_format="cps"` to the NERSC
 header loader (`load_gauge_field`, which accepts both
-`4D_SU3_GAUGE` and `4D_SU3_GAUGE_3x3`), `"cps3x3"` to
-`load_gauge_field_cps3x3`, and `"milc"` to `load_gauge_field_milc`. Its
-`"artificial"` and `"free"` cases generate or initialize fields and do not
-read a file format.
+`4D_SU3_GAUGE` and `4D_SU3_GAUGE_3x3`). Its `"artificial"` and `"free"` cases
+generate or initialize fields and do not read a file format.
 
 [`CompressedEigenSystemData`](qlat_fields_io.md#compressedeigensystemdata-class)
 reads and writes compressed-eigenvector archives: directory archives with
@@ -102,8 +96,7 @@ rewrite an archive for a different node grid. The format is specified in
   size in a `.lati` file. Both use the `LatData` container and the `qlat_utils`
   `.lat` codec.
 - **Gauge fields and transformations.** `GaugeField` uses the NERSC format for
-  its public Python save/load methods; CPS 3x3 and MILC configurations are
-  read-only C++ configuration inputs. `GaugeTransform` has its own CPS writer
+  its public Python save/load methods. `GaugeTransform` has its own CPS writer
   and otherwise delegates to the Field formats.
 
 ## Shared conventions

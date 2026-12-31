@@ -50,10 +50,7 @@ payload cannot be read in full; `load_gauge_field` then leaves `gf` empty.
 The configuration selection is C++ only and lives in
 `qlat/qlat/include/qlat/qlat-analysis.h`; the job-tag loader is in
 `qlat/qlat/include/qlat/qlat-setup.h`. There is no `conf_format` keyword
-argument in the Python `GaugeField` API. `ConfigurationInfo::conf_format` also
-accepts `"cps3x3"` and `"milc"`, which select the separate read-only loaders
-documented in [gauge-cps3x3.md](gauge-cps3x3.md) and
-[gauge-milc.md](gauge-milc.md).
+argument in the Python `GaugeField` API.
 
 The `"cps"` selection is the NERSC reader, not `GaugeTransform.save_cps`
 (which has no `GaugeField` counterpart). There is no `GaugeField.save_cps`;
@@ -234,8 +231,6 @@ Related pages:
 
 - [qlat formats](../formats.md) — summary of all documented formats.
 - [qlat.qcd — GaugeField I/O](../qlat_qcd.md#io) — Python API.
-- [CPS 3x3 gauge-field format](gauge-cps3x3.md) — read-only 3x3 loader.
-- [MILC gauge-field format](gauge-milc.md) — read-only MILC loader.
 - [CPS gauge-transformation format](gauge-cps-transform.md) — `GaugeTransform`
   CPS format.
 - [Field I/O](../qlat_field_types.md#io) and

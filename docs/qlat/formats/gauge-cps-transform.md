@@ -214,8 +214,6 @@ Related pages:
 - [qlat.qcd — GaugeTransform I/O](../qlat_qcd.md#io-1) — Python API.
 - [NERSC gauge-field format](gauge-nersc.md) — the `GaugeField` configuration
   format selected by `conf_format = "cps"`.
-- [CPS 3x3 gauge-field format](gauge-cps3x3.md) and
-  [MILC gauge-field format](gauge-milc.md) — read-only configuration loaders.
 - [Field I/O](../qlat_field_types.md#io) and
   [Shuffled Binary Field I/O](../qlat_fields_io.md) — generic `GaugeTransform.save`/
   `load` format.
