@@ -50,6 +50,8 @@ the v1 4-tuple pickle state and old-pickle rejection and the clean
 .. toctree::
    :maxdepth: 1
 
+   qlat-utils/formats.md
+
    qlat-utils/qlat_rng_state.md
 
    qlat-utils/qlat_json.md

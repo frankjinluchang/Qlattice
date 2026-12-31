@@ -2,12 +2,12 @@
 
 Core utilities for `qlat`: the parallel-safe RNG (`RngState`), timers and
 profiling, integer and floating coordinates, the QAR chunked file format (plus a
-gzip/bzip2-aware `QFile` layer, caches and `qtouch`/`qcat`/`qappend` helpers),
+`QFile` layer with zlib CRC-32 helpers, caches and `qtouch`/`qcat`/`qappend` helpers),
 the `LatData` labelled multi-dimensional array, and the data-analysis toolbox
 (jackknife estimators, correlated fits, a gnuplot wrapper, JSON round-trips).
 
 The compiled parts are C++17 with Cython bindings (`timer`, `types`, `cutils`,
-`rng_state`, `coordinate`, `qar`, `mat`, and the generated `lat_data`); the rest
+`rng_state`, `coordinate`, `qar`, `mat`, and the Cython `lat_data`); the rest
 is pure Python.
 
 ```python

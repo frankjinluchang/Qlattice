@@ -55,7 +55,7 @@ wall-src-info-light.qar
 wall-src-info-strange.qar
 ```
 
-The `.qar` format is archive that allow easy access to its content without unfolding. It is described at [qar-format](qar-format.md).
+The `.qar` format is an archive that allows easy access to its content without unfolding. It is described in the [QAR archive format](../qlat-utils/formats/qar.md).
 
 ## Propagators
 

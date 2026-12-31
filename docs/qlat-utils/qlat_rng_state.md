@@ -30,8 +30,8 @@ Source: `qlat-utils/qlat_utils/rng_state.pyx`
   SHA-256 hashing, designed for parallel lattice-QCD simulations where every
   MPI rank, GPU, or thread must produce independent yet fully reproducible
   random streams without a central coordinator.
-- **`get_data_sig()`** — compute a deterministic floating-point signature of
-  arbitrary data by dotting with a random ±1 vector.
+- **`get_data_sig()`** — compute a deterministic signature (real or complex) of
+  arbitrary data by dotting with a random vector of uniform values in `[-1, 1)`.
 - **`random_permute()`** — Fisher-Yates shuffle returning a new permuted list.
 
 Key properties of `RngState`:
@@ -377,12 +377,12 @@ These are free functions in the `qlat_utils` namespace (not methods of
 ### `get_data_sig(x, rs: RngState) -> float | complex`
 
 Compute a deterministic signature of data `x` (an ndarray, the single
-`LatData` class for any of its six dtypes, `SpinMatrix`, etc.) by dotting the
-flattened data with a random `{-1, +1}` vector drawn from `rs`. The result
-depends only on the *value* of `x`, not its shape. Useful for checksumming
-field data. A `LatData` input is handled through its zero-copy NumPy view, so
-its dtype (including `float32`/`int32`/`int64`) takes part in the signature
-calculation.
+`LatData` class for any of its seven dtypes, `SpinMatrix`, etc.) by dotting the
+flattened data with a random vector of uniform values in `[-1, 1)` drawn from
+`rs`. The result depends only on the *value* of `x`, not its shape. Useful for
+checksumming field data. A `LatData` input is handled through its zero-copy
+NumPy view, so its dtype (including `float32`/`int32`/`int64`) takes part in
+the signature calculation.
 
 ```python
 sig = q.get_data_sig(field_array, rs)

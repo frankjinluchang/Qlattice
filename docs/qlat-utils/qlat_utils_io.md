@@ -70,8 +70,8 @@ Same as `mk_file_dirs` but prints a log message on node 0.
 ### `save_bytes(obj_str, path, *, is_sync_node=True)`
 
 Save a `bytes` or `str` object to `path`. When `is_sync_node=True` (default),
-only node 0 writes; all other nodes skip the write. Automatically calls
-`mk_file_dirs_info(path)`.
+only node 0 writes; all other nodes skip the write. Parent directories are
+created by the underlying write path (`qtouch`/`qfopen`).
 
 ```python
 q.save_bytes(b"hello world", "data.bin")
@@ -80,8 +80,8 @@ q.save_bytes(b"hello world", "data.bin")
 ### `load_bytes(path, default_value=None, *, is_sync_node=True)`
 
 Read a file as `bytes`. When `is_sync_node=True` (the default), a single node
-reads the file and broadcasts to all other nodes via the QMP/Grid runtime.
-When `is_sync_node=False`, every node reads independently.
+reads the file and broadcasts to all other nodes. When `is_sync_node=False`,
+every node reads independently.
 
 Returns `default_value` if the file is absent.
 
@@ -193,8 +193,10 @@ result = my_func(3, 4)       # computes and caches
 result = my_func(3, 4)       # returns cached value
 ```
 
-Cache files are stored as `{path}/{key}.pickle` where `key` is
-`hash_sha256(pickle.dumps((func.__qualname__, args, kwargs)))`.
+`pickle_cache` stores one file per call at `{path}/{key}.pickle`, where `key` is
+`hash_sha256(pickle.dumps((func.__qualname__, args, kwargs)))`; the pickle
+contains `(func_args, result)`. (`cache_call` uses a different on-disk layout;
+see below.)
 
 ### `cache_call(*, maxsize=128, get_state=None, is_hash_args=True, path=None, is_sync_node=True, cache=None)` (decorator)
 
@@ -205,10 +207,17 @@ on-disk persistence.
 |---|---|---|
 | `maxsize` | `128` | LRU cache size. Set to `0` to disable in-memory caching |
 | `get_state` | `None` | Callable that returns extra state included in the cache key |
-| `is_hash_args` | `True` | If `True`, pickle all arguments and use SHA-256 hash as key. If `False`, use `(fname, args, state)` directly (requires `kwargs` to be empty) |
-| `path` | `None` | If set, also persist cache to disk at `{path}/data/{key}.pickle` |
+| `is_hash_args` | `True` | If `True`, JSON-encode the argument record `{fname, args, kwargs, state}` and use its SHA-256 hash as key. If `False`, use `(fname, args, state)` directly (requires `kwargs` to be empty) |
+| `path` | `None` | If set, also persist the result to `{path}/data/{key}.pickle` and (when hashing arguments) the JSON argument record to `{path}/info/{key}.json` |
 | `is_sync_node` | `True` | Disk cache is sync'd across nodes |
 | `cache` | `None` | Provide an existing `LRUCache` instance to share across functions |
+
+With `path` set, `cache_call` uses a different layout from `pickle_cache`: the
+result is stored at `{path}/data/{key}.pickle` (a pickled `(func_args, result)`
+pair), and when `is_hash_args=True` the JSON argument record is also stored at
+`{path}/info/{key}.json`. For `is_hash_args=True` the key is the SHA-256 of
+`json_dumps({fname, args, kwargs, state})`; for `is_hash_args=False` it is the
+`(fname, args, state)` tuple itself.
 
 The decorated function gains three attributes:
 - `func.func` — the original, uncached function (also available as

@@ -249,6 +249,7 @@ __all__ += [
 ]
 
 __all__ += [
+    "CompressedEigenSystemData",
     "ShuffledBitSet",
     "ShuffledFieldsReader",
     "ShuffledFieldsWriter",

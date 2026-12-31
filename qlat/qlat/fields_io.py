@@ -5,9 +5,12 @@ Public pure-Python shuffled-fields archive writer/reader API over the private
 ``fields_io_core`` leaf.
 """
 
+import os
+
 from qlat_utils import Coordinate, DataType
 
 from .fields_io_core import (
+    CompressedEigenSystemDataCore,
     ShuffledBitSetCore,
     ShuffledFieldsReaderCore,
     ShuffledFieldsWriterCore,
@@ -31,6 +34,20 @@ def _as_new_size_node(new_size_node):
         f"new_size_node must be a Coordinate, four-element sequence or None, got "
         f"{type(new_size_node).__name__}"
     )
+
+def _compressed_eigen_path(path, method_name):
+    try:
+        path_b = os.fsencode(os.fspath(path))
+    except TypeError:
+        raise TypeError(
+            f"{method_name}: path must be a str, bytes, or os.PathLike; got "
+            f"{type(path).__name__}"
+        ) from None
+    if b"\x00" in path_b:
+        raise ValueError(f"{method_name}: path must not contain NUL bytes")
+    if not path_b:
+        raise ValueError(f"{method_name}: path must not be empty")
+    return path_b
 
 class ShuffledBitSet:
     """Bit-set helper for selected-field archive layouts."""
@@ -133,6 +150,24 @@ class ShuffledFieldsReader(ShuffledFieldsReaderCore):
 
     def read(self, fn, obj):
         return obj.load(self, field_name=fn)
+
+class CompressedEigenSystemData(CompressedEigenSystemDataCore):
+    """Opaque handle for saving/loading a compressed-eigen archive.\n
+    Both :meth:`load` and :meth:`save` are collective: every MPI rank must
+    call them.  The archive node grid must equal the current node grid.
+    """
+
+    def __init__(self):
+        pass
+
+    def load(self, path):
+        """Load a compressed-eigen archive from ``path`` and return self."""
+        self._load_core(_compressed_eigen_path(path, "CompressedEigenSystemData.load"))
+        return self
+
+    def save(self, path):
+        """Save this handle as a compressed-eigen archive at ``path``."""
+        self._save_core(_compressed_eigen_path(path, "CompressedEigenSystemData.save"))
 
 def open_fields(path, mode="r", new_size_node=None):
     path = _strip_geon_info(path)

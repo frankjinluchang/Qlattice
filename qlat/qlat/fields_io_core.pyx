@@ -157,3 +157,15 @@ cdef class ShuffledBitSetCore:
         fsel_c = <CleanFieldSelectionCore>fsel
         nsn = <CoordinatePy>new_size_node
         self.xx = mk_shuffled_bitset(fsel_c.xx, nsn.xx)
+
+cdef class CompressedEigenSystemDataCore:
+    def __cinit__(self, *args, **kwargs):
+        pass
+
+    def _load_core(self, object path):
+        cdef bytes path_b = path
+        load_compressed_eigen_system_data(self.xx, self.eigen_values, path_b)
+
+    def _save_core(self, object path):
+        cdef bytes path_b = path
+        save_compressed_eigen_system_data(self.xx, self.eigen_values, path_b)

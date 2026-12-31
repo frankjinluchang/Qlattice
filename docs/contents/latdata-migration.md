@@ -62,8 +62,8 @@ single public element/data-type vocabulary for `Field`, `SelectedField`,
   extern enum carries all 23 valid members plus `None`, matching Python. The
   header-only `IsBasicLatDataType<M>` trait has 7 full specializations in
   `data-type.h`; `IsBasicFieldType<M>` has 23 canonical specializations (one
-  for every canonical `DataType`) plus internal compatibility specializations
-  that keep `dtype=DataType::None`. The installed
+  for every canonical `DataType`; no separate compatibility specializations
+  remain in `data-type.h`). The installed
   `qlat_utils/include/qlat-utils/type-traits.h` owns the generic primary trait
   structs and the `QLAT_ENABLE_IF`/`QLAT_ENABLE_IF_ND` macros.
 - **Field handles and registries:** the public generic classes `Field`,
@@ -74,9 +74,13 @@ single public element/data-type vocabulary for `Field`, `SelectedField`,
   registries: `field_type_dict`, `selected_field_type_dict`, and
   `selected_points_type_dict` remain empty `{}` compatibility containers, and
   the `field_ctypes_*` category lists are internal dispatch. Field I/O is
-  template-free (generic `Field.save`/`load` and
-  `SelectedField.save`/`load` use the type-erased `LatData` codec; no
-  `.pyx.in`/`.pxd.in` templates or Tempus helpers remain).
+  template-free (generic `Field.save`/`load` and `SelectedField.save`/`load`
+  use the type-erased field I/O layer, not the `LatData` codec: `Field` uses
+  its raw local/distributed field formats and `SelectedField` its raw
+  selected-field format, with no dtype tag and, for the local selected file,
+  no stored selection; `SelectedPoints`/`PointsSelection` are the types that
+  serialize through `LatData`/`.lat`. No `.pyx.in`/`.pxd.in` templates or
+  Tempita helpers remain).
 - **Selected-points conversion:** `SelectedPoints.to_lat_data()`/
   `from_lat_data(ld)` support all 23 `DataType` values. Base storage dtypes map
   to themselves; complex matrices/vectors (and their `*F` variants) map to
@@ -297,7 +301,7 @@ used for the pickle v1 `dtype` field, `lat-data-diff` labels, C++
 | `ld1 + ld2`, `ld1 - ld2`, `ld * factor`, `-ld`, `+ld`, `ld += other`, `ld -= other`, `ld *= factor` | copy (for out-of-place use) then writable `np.asarray(ld)` view with `+=`/`-=`/`*=`/`view[...] = -view`; NumPy broadcasting/casting rules apply and results are `np.ndarray`, not `LatData` |
 | Former `qlat_utils.data` wrapper class | removed; use `LatData` and writable NumPy views; the module's helper functions remain |
 | `ld.shape`/dims with hidden re/im | `shape`/`ndim()`/`info()` are logical only; the trailing `re-im` dimension exists only in the `.lat` encoding |
-| Old `.lat` files written by old qlat | **readable** by the generic loader (all four element-kind headers) |
+| Old `.lat` files written by old qlat | **readable** by the generic loader (all five element-kind headers) |
 | Old dictionary/`v1`-bytes, 5-element and typed-class pickle states | **not readable**; regenerate with the old release (current pickles use the v1 4-tuple state) |
 | Old typed Cython ABI (`cdef LatDataX`, typed `.xx`) | not preserved; rebuild external Cython code against the single `LatData` handle and `DataView` |
 | Old `is_complex=` method keywords | removed; use `dtype=` with `DataType` |
@@ -360,7 +364,7 @@ are rejected and must be regenerated with the old release.
 ## `.lat` compatibility and old pickles
 
 The `.lat` **file format is unchanged** and carries no `dtype` field:
-the four headers, metadata text,
+the five headers, metadata text,
 CRC and trailing-`re-im` payload layout are the same bytes old qlat wrote and
 read. Complexness is encoded only at the codec boundary; in-memory storage is
 element-typed and logical metadata has no hidden `re-im` dimension. Older
@@ -369,7 +373,7 @@ old-representable.
 
 New pickles use the 4-tuple state
 `("v1", dtype_member_name, dims, data)`. The dtype element is a `DataType`
-member name (`ComplexD`, `RealD`, `ComplexF`, `RealF`, `Long`, `Int`); `dims`
+member name (`ComplexD`, `RealD`, `ComplexF`, `RealF`, `Long`, `Int`, `Char`); `dims`
 is the logical metadata; `data` is an owning, explicit little-endian, C-order
 `np.ndarray` of shape `tuple(dim sizes)` for a non-empty object (0-d for a
 scalar) and `None` for every empty/huge-empty shape. There are no
@@ -386,8 +390,8 @@ use the canonical element-byte image (now a private `qlat::detail` codec);
 pickle v1 instead stores the NumPy data array directly. The pickle dtype
 element is a serialization detail, while the Python property `LatData.dtype`
 is a `DataType`. See
-[`qlat_lat_data.md`](../qlat-utils/qlat_lat_data.md#latdata-lat-file-io) for the
-file-layout details.
+[`LatData .lat format`](../qlat-utils/formats/lat.md) for the file-layout
+details.
 
 ---
 
@@ -625,8 +629,8 @@ derivation failed on stale concrete-class autosummary) are historical.
 
 C++ **in-memory storage** is element-tagged: `LatDataT<Element>` is the only
 container template, with the seven base element tags `ComplexD`, `RealD`,
-`ComplexF`, `RealF`, `Long`, `Int`. There are no per-element container structs
-and no aliases for the removed names.
+`ComplexF`, `RealF`, `Long`, `Int` and `Char`. There are no per-element
+container structs and no aliases for the removed names.
 
 | `DataType` | C++ element tag | Canonical NumPy dtype | C++ container |
 |---|---|---|---|
@@ -636,6 +640,7 @@ and no aliases for the removed names.
 | `DataType.RealF` | `RealF` | `float32` | `LatDataT<RealF>` |
 | `DataType.Long` | `Long` | `int64` | `LatDataT<Long>` |
 | `DataType.Int` | `Int` | `int32` | `LatDataT<Int>` |
+| `DataType.Char` | `Char` | `int8` | `LatDataT<Char>` |
 
 - Free arithmetic on `LatDataT<T>` returns `LatDataT<T>` (not a handle).
 - Element-type classification/mapping is the `IsBasicLatDataType<M>` trait
@@ -691,7 +696,7 @@ and no aliases for the removed names.
   `glb_sum_in_place`, `bcast`, `glb_sum`, `LatDataT` `qnorm`,
   `check_consistency`, `cast`), plus the 5
   open-`VecS` and 3 complex-factor header templates. It has **no public
-  header constants, public status/error enums or exception structs**: the four
+  header constants, public status/error enums or exception structs**: the five
   header/glimpse strings are hidden constants in private
   `lib/lat-data-internal.h`/`lib/lat-data-file.cpp`, and the MPI
   status/priority protocol is private. The closed helper definitions (including
@@ -1340,8 +1345,9 @@ and no aliases for the removed names.
   `IsBasicLatDataType` specializations whose primary is in `type-traits.h`;
   the old `is_supported_element_by_lat_data<T>()`/`data_type_from_element<T>()`
   helpers are removed) (`enum class DataType : std::uint32_t`, with
-  `None=0` as the invalid/absent sentinel and `ComplexD=1, RealD=2,
-  ComplexF=3, RealF=4, Long=5, Int=6`); the old enum member names are removed.
+  `None=0` as the invalid/absent sentinel and `RealD=1, RealF=2,
+  ComplexD=3, ComplexF=4, Long=5, Int=6, Char=7` through `WilsonVectorF=23`);
+  the old enum member names are removed.
   `LatDataState` is removed (no unshaped state). Helpers `is_valid_dtype`,
   `dtype_is_complex`, `dtype_is_integer`, `dtype_name`, `dtype_from_name` and
   `can_cast` live in `data-type.h` (namespace `qlat`) and operate on
@@ -1739,5 +1745,6 @@ The historical task-243 two-rank run before the geometry tests
 
 For the new API details, examples and error taxonomy, see
 [`qlat_utils.lat_data`](../qlat-utils/qlat_lat_data.md); for the `DataType` Python class see
-[`qlat_utils.types`](../qlat-utils/qlat_types.md); for file layout see
-[`file-io.rst`](../file-io.rst).
+[`qlat_utils.types`](../qlat-utils/qlat_types.md); for the format summary see
+[`qlat_utils formats`](../qlat-utils/formats.md) and for file layout see
+[`LatData .lat format`](../qlat-utils/formats/lat.md).

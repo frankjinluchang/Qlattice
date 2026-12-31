@@ -21,12 +21,16 @@ Source: `qlat-utils/qlat_utils/qar.pyx`
 
 The `qlat_utils.qar` module provides:
 
-- **QFile** — a virtual file abstraction supporting in-memory (string) and on-disk (CFile) backends, with transparent CRC-32 checksumming.
+- **QFile** — a virtual file abstraction supporting in-memory (string) and on-disk (CFile) backends, with an explicit `compute_crc32()` helper.
 - **QarFile** — a QAR archive reader/writer that packs multiple named files into a single archive with an index, supporting multi-volume archives.
 - **QAR archive utilities** — create, extract, build index, list, and verify archives.
 - **File I/O helpers** — `qcat`, `qcat_bytes`, `qtouch`, `qappend`, `qload_datatable`, `compute_crc32`.
 - **Single-node variants** — `*_info` functions that only operate on node 0.
 - **Sync-node variants** — `*_sync_node` functions that operate on node 0 and broadcast results to all nodes.
+
+For the byte-level archive, optional index and multi-volume specification, see
+[QAR archive format](formats/qar.md). The summary of all `qlat_utils` formats is
+[qlat_utils formats](formats.md).
 
 ---
 
@@ -88,11 +92,16 @@ open_qfile_str(path, mode, content=None)
 
 `open_qfile` opens a disk file. `open_qfile_str` opens an in-memory string file, optionally with initial `content`.
 
+In read mode, `open_qfile(path, "r")` calls `qfopen`, which can resolve `path`
+transparently from a `<dir>.qar` archive (parent directories are searched and
+nested QAR archives are supported) when `path` is not a plain file. Write and
+append modes create ordinary files and any needed parent directories.
+
 ---
 
 ## QarFile (QAR Archive Reader/Writer)
 
-`QarFile` provides read/write access to QAR archive files. A QAR archive packs multiple named files into a single file with an index, similar to `tar` but with a simpler format and CRC-32 support.
+`QarFile` provides read/write access to QAR archive files. A QAR archive packs multiple named files into a single file with an optional `.idx` index, similar to `tar` but with a simpler, uncompressed format. The archive format itself stores no checksum; CRC-32 is available separately through `QFile.compute_crc32()` and `compute_crc32(path)`.
 
 ### Constructor
 
@@ -122,7 +131,7 @@ QarFile(path=path, mode=mode)
 | `read_data(fn)` | Read entry `fn` and return content as `str`. |
 | `read_data_bytes(fn)` | Read entry `fn` and return content as `bytes`. |
 | `read_info(fn)` | Read metadata info string for entry `fn`. |
-| `verify_index()` | Verify the archive index integrity. |
+| `verify_index()` | Verify the archive's segment layout and index offsets (no checksum). |
 | `write(fn, info, data, skip_if_exist=False)` | Write entry `fn` with metadata `info` and `data`. |
 | `show_index()` | Return a string representation of the archive index. |
 | `read_index(qar_index_content)` | Load index from a string. |
@@ -146,7 +155,7 @@ get_qar_multi_vol_max_size()
 set_qar_multi_vol_max_size(size)
 ```
 
-Controls the maximum size of a single QAR volume in bytes. When set, large archives are automatically split into multiple volume files. QAR never splits a single file across volumes.
+Controls the maximum size of a single QAR volume in bytes. When set, large archives are automatically split into multiple volume files named `<path>`, `<path>.v1`, `<path>.v2`, and so on. QAR never splits a single file across volumes.
 
 ---
 

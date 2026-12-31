@@ -1,6 +1,6 @@
 # `qlat.qcd` — Gauge Fields, Gauge Transformations, and DWF QED Solvers
 
-Source: `qlat/qlat/qcd.pyx`
+Source: `qlat/qlat/qcd.py` (Cython core bindings in `qlat/qlat/field_core.pyx`)
 
 > **Note:** Update this document when updating the source file.
 
@@ -53,6 +53,11 @@ The module also provides standalone functions for computing plaquette fields,
 Wilson lines/loops, and domain-wall fermion (DWF) QED inversions that are
 used in lattice QED calculations (e.g., for the muon g-2 HLbL contribution).
 
+The gauge-field and gauge-transformation file formats are specified separately:
+see the [gauge format summary](formats.md) for the NERSC, CPS 3x3, MILC and CPS
+gauge-transformation pages. Only the NERSC gauge-field format and the CPS
+gauge-transformation format currently have Python read/write APIs.
+
 ```python
 import qlat as q
 
@@ -92,13 +97,27 @@ uninitialized field).
 
 ### I/O
 
-#### `save(path: str)`
+`GaugeField` reads and writes the NERSC gauge-field format; the complete
+specification is in [gauge-nersc.md](formats/gauge-nersc.md). The read-only C++
+configuration loaders for the CPS 3x3 format
+([gauge-cps3x3.md](formats/gauge-cps3x3.md)) and the MILC format
+([gauge-milc.md](formats/gauge-milc.md)) have no Python wrappers.
 
-Save the gauge field to disk in the standard NERSC format.
+#### `save(path: str) -> int`
+
+Save the gauge field in the NERSC `4D_SU3_GAUGE` format (first two rows of each
+link, big-endian complex doubles). Returns the number of payload bytes written;
+the ASCII header is not included in the count. `save_nersc(path)` is an alias.
 
 #### `load(path: str) -> int`
 
-Load the gauge field from a NERSC-format file. Returns 0 on success.
+Load a NERSC-format file into this field. Reads either
+`DATATYPE = 4D_SU3_GAUGE` (2-row; the third row is rebuilt by `unitarize`) or
+`DATATYPE = 4D_SU3_GAUGE_3x3` (3-row). The geometry is taken from the header.
+Returns the number of payload bytes read, or `0` when the file is missing or
+the payload is truncated (in which case the field is left empty).
+`load_nersc(path)` is an alias. A successful load returns a positive byte
+count; checksum and CRC-32 mismatches only warn.
 
 ---
 
@@ -167,21 +186,44 @@ Create a gauge transformation field. The `multiplicity` argument must be 1
 
 ### I/O
 
-#### `save(path: str)`
+`GaugeTransform` supports two different formats. `save`/`load` use qlat's
+generic field format (the same local/archive format as `Field.save`/`Field.load`;
+see [Field I/O](qlat_field_types.md#io) and
+[Shuffled Binary Field I/O](qlat_fields_io.md)). `save_cps`/`load_cps` use the
+CPS gauge-transformation format specified in
+[gauge-cps-transform.md](formats/gauge-cps-transform.md).
 
-Save as RealD precision using the generic field format (`save_double`).
+There are no `save_double` or `load_double` methods on `GaugeTransform` in the
+current API.
 
-#### `load(path: str) -> int`
+#### `save(path, field_name=None, *, precision=None, endian="auto", new_size_node=None, skip_if_exists=False) -> int`
 
-Load as RealD precision using the generic field format (`load_double`).
+Save using qlat's generic field format (delegates to `Field.save`). `precision`,
+`endian`, `new_size_node` and `skip_if_exists` have the same meaning as for
+`Field.save`; passing a `ShuffledFieldsWriter` writes an archive entry instead
+of a single local file.
 
-#### `save_cps(path: str)`
+#### `load(path, field_name=None, *, precision=None, endian="auto", new_size_node=None) -> int`
 
-Save in the CPS format.
+Load using qlat's generic field format (delegates to `Field.load`). It does not
+parse the CPS gauge-transformation header; use `load_cps` for CPS files.
+
+#### `save_cps(path: str) -> int`
+
+Save in the CPS gauge-transformation format (one 3x3 complex double matrix per
+site, big-endian, with a `CHECKSUM` header). Returns the payload byte count,
+excluding the header.
 
 #### `load_cps(path: str) -> int`
 
-Load from the CPS format.
+Load a CPS gauge-transformation file, replacing the geometry and values from
+the header dimensions. Returns the payload byte count, or `0` with an empty
+field when the payload cannot be read. See the
+[CPS gauge-transformation format](formats/gauge-cps-transform.md).
+
+The module-level helpers `save_gauge_transform_cps(gt, path)` and
+`load_gauge_transform_cps(gt, path)` are thin wrappers around
+`gt.save_cps(path)` and `gt.load_cps(path)`.
 
 ---
 

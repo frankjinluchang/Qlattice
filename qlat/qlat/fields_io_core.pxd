@@ -6,7 +6,9 @@ from qlat_utils.everything cimport (
         Coordinate,
         Int,
         Long,
+        RealD,
         qlat_latdata_handler,
+        vector,
         )
 from .field_selection_core cimport FieldSelection
 
@@ -65,6 +67,16 @@ cdef extern from "qlat/field-archive.h" namespace "qlat":
             const Coordinate& new_size_node) except +qlat_latdata_handler
 
 cdef extern from "qlat/compressed-eigen-io.h" namespace "qlat":
+    cdef cppclass CompressedEigenSystemData:
+        CompressedEigenSystemData()
+    void load_compressed_eigen_system_data(
+            CompressedEigenSystemData& cesd,
+            vector[RealD]& eigen_values,
+            const std_string& path) except +qlat_latdata_handler
+    void save_compressed_eigen_system_data(
+            const CompressedEigenSystemData& cesd,
+            const vector[RealD]& eigen_values,
+            const std_string& path) except +qlat_latdata_handler
     bool check_compressed_eigen_vectors(
             const std_string& path) except +qlat_latdata_handler
     bool eigen_system_repartition(
@@ -80,3 +92,7 @@ cdef class ShuffledFieldsReaderCore:
 
 cdef class ShuffledBitSetCore:
     cdef ShuffledBitSet xx
+
+cdef class CompressedEigenSystemDataCore:
+    cdef CompressedEigenSystemData xx
+    cdef vector[RealD] eigen_values

@@ -9,7 +9,9 @@ pre-redesign qlat code. They must never be regenerated with the new I/O code.
   (`manifest.json`, `generate_fixtures.py`, C++ selected-field oracle,
   CPS/Grid oracle scripts). The full manifest SHA256 is recorded in
   `manifest.json` here.
-- This directory is a representative subset (76 entries, 753 KB of files).
+- This directory is a representative subset: 76 fixture entries plus two
+  shuffled archives and two selection files (108 files including the manifest
+  and this README).
 - Every manifest entry records the old API call, the exact new call/options
   (`precision`, `endian`, `new_size_node`, `skip_if_exists`), dtype, geometry,
   multiplicity, selection/points, value recipe, file sizes and SHA256; archive
@@ -29,19 +31,28 @@ Old `load_gauge_field` unitarizes the 2-row `4D_SU3_GAUGE` fixture, so the old
 canonical hash; old loaded values and both canonical hashes are in the
 manifest.
 
-Old code supports only 13 field dtypes for field/selected writes. Coordinate
-and CoordinateD have no old I/O baseline: new generic Field/SelectedField I/O
-supports them with the existing layout/header/encoding (additive capability, no
-dtype tag), verified by qlat-ref round-trip/structural tests. SelectedPoints' own format supports all 15 field dtypes (new user ruling):
-Char via new LatData Char support, Coordinate stored as Int and CoordinateD
-as RealD with component multiplicity x4 (component order/layout preserved).
-Old code accepted only 12; those three are additive and have no old-byte
-baseline (new-API roundtrip/representation tests).
+Old code supports 13 field dtypes for field/selected writes. Coordinate and
+CoordinateD have no old I/O baseline: new generic Field/SelectedField I/O
+supports all 23 canonical field dtypes with the existing layout/header/encoding
+(additive capability, no dtype tag), verified by round-trip/structural tests.
+SelectedPoints' own format and its LatData mapping support all 23 field dtypes
+using the generic mapping m=multiplicity, v=sizeof(M)/itemsize(base dtype):
+the LatData base dtype is the field type's scalar storage dtype
+(Coordinate->Int with v=4, CoordinateD->RealD with v=4, composite matrix/vector
+types map to their ComplexD/ComplexF or RealD/RealF base). The old
+Coordinate/CoordinateD layout m=multiplicity*4, v=1 is rejected, and the old
+format covered only 12 SelectedPoints dtypes; Char (new LatData Char support),
+Coordinate, CoordinateD, and the eight new field-only types are additive and
+have no old-byte baseline (new-API roundtrip/representation tests).
 
 Compatibility tests:
-`qlat/tests/test_field_io_format.py`, `qlat/tests/test_field_io_cps_grid.py`,
-and `qlat-utils/tests/test_io_format_freeze.py` (QAR/LatData frozen evidence).
-They read these frozen bytes with the new erased API, require byte-identical
-equivalent new writes, check skip/new_size_node/error semantics, and include
-static guards that the final tree has no typed/templated I/O implementations.
-The tests never use old typed I/O kernels.
+`qlat/tests/test_field_io_format.py` reads these frozen bytes with the new
+erased API, requires byte-identical equivalent new writes, checks
+skip/new_size_node/error semantics, and includes static guards that the final
+tree has no typed/templated I/O implementations (it also verifies every
+manifest file hash/size). `repo-tests/test_field_io_cps_grid.py` covers the
+CPS propagator and Grid float/double propagator fixtures in subprocesses, and
+`repo-tests/test_field_io_fixture_manifest.py` plus
+`qlat-utils/tests/test_io_format_freeze.py` check the frozen qlat-utils
+QAR/LatData fixture manifests and bytes. The tests never use old typed I/O
+kernels.

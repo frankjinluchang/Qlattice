@@ -6,13 +6,13 @@ File IO
 .. module:: qlat
    :no-index:
 
+For the supported on-disk format specifications see
+:doc:`qlat_utils formats <qlat-utils/formats>` and
+:doc:`qlat formats <qlat/formats>`. This page is the API reference for QAR,
+LatData, the serialization helpers and field/selection I/O.
+
 QAR
 ^^^
-
-.. toctree::
-   :maxdepth: 1
-
-   contents/qar-format.md
 
 .. autosummary::
    :toctree: generated
@@ -172,7 +172,7 @@ zero-filled container of the requested dtype, preserving names/labels);
 ``lat-data-func.h`` includes it and holds the
 declarations plus the 5 open-``VecS``/3 complex-factor header templates. There
 are no public header constants, public status/error enums or exception
-structs: the four header/glimpse strings are hidden constants in
+structs: the five header/glimpse strings are hidden constants in
 private ``lib/lat-data-internal.h``/``lib/lat-data-file.cpp``, the MPI
 status/priority protocol is private, and public errors use standard tagged
 exceptions. The canonical payload codec
@@ -282,53 +282,13 @@ paths use the ``mpi_auto_error`` preflight described in
 [``qlat_lat_data.md``](qlat-utils/qlat_lat_data.md#mpi-operations) and
 [``qlat_mpi.md``](qlat/qlat_mpi.md); legacy local-status helpers are removed.
 
-The file format is the unversioned ``.lat`` format, unchanged: the
-element-kind header line identifies the storage family (RealD, RealF, Int,
-Long), and a trailing hidden ``re-im`` dimension selects the complex dtype of
-that family.  Old ``.lat`` files remain readable and new files remain readable
-by old type-specific readers when their metadata is old-representable.  Old
-pickles are **not** supported; new pickles use the 4-tuple state
-``("v1", dtype_member_name, dims, data)`` where ``data`` is an owning
-little-endian C-order ``np.ndarray`` for non-empty objects and ``None`` for
-empty/huge-empty shapes (old dictionary, five-element, typed-class,
-unversioned and canonical-NumPy-string states are rejected).  The ``.lat``
-format has no ``dtype`` field and its bytes are unchanged.
-
-File format description
-.......................
-
-.. code::
-
-    FILE-HEADER
-    BINARY-DATA
-
-``FILE-HEADER`` example::
-
-    #!/usr/bin/env lat-io-glimpse
-    data_size
-    128
-    ndim: 3
-    "tsep"[4]: "0" "1" "2" "3"
-    "op"[2]: "0" "1"
-    "re-im"[2]: "re" "im"
-    crc32: 77A655DB
-    END_HEADER
-
-``BINARY-DATA`` description:
-
-Consists of the payload stored in little-endian sequential order as a
-standard C multidimensional array: ``float64``/``float32`` real, interleaved
-real/imaginary ``complex128``/``complex64``, and two's-complement
-``int32``/``int64``.  ``crc32`` is CRC-32/ISO-HDLC of the payload bytes.
-Element-kind headers: ``#!/usr/bin/env lat-io-glimpse`` (RealD/ComplexD),
-``#!/usr/bin/env lat-io-real-f-glimpse`` (RealF),
-``#!/usr/bin/env lat-io-int-glimpse`` (Int), ``#!/usr/bin/env lat-io-long-glimpse``
-(Long), and ``#!/usr/bin/env lat-io-char-glimpse`` (Char). The recommended
-extension is ``.lat`` for the base dtypes and the additive ``.latc`` for
-``Char``; the extension is conventional only, and the header identifies the
-family when reading.  Scalar (``()``) and zero-size empty shapes are represented by ordinary
-metadata/payload cases (``data_size`` 16/8/4 for a scalar, ``0`` for an empty
-shape; complex scalars append the hidden ``re-im`` dimension).
+The unversioned ``.lat`` format (five element-kind headers, seven storage
+dtypes including ``Char``, trailing hidden ``re-im`` dimension for complex
+data, little-endian C-order payload and CRC-32) is specified in
+:doc:`LatData .lat format <qlat-utils/formats/lat>`. The load/save API,
+collective error behavior and v1 pickle state are documented in
+:doc:`qlat_lat_data.md <qlat-utils/qlat_lat_data>`; the non-format JSON, pickle
+and cache helpers are in :doc:`qlat_utils_io.md <qlat-utils/qlat_utils_io>`.
 
 .. autosummary::
    :recursive:

@@ -188,11 +188,24 @@ f.load(source, field_name=None, *, precision=None, endian="auto",
 ```
 
 A `target`/`source` may be a path or a `ShuffledFieldsWriter`/
-`ShuffledFieldsReader`. `precision` and `endian` are validated and passed
-through to the `LatData` codec; `Char` storage uses the additive `.latc`
-recommendation in the `.lat` family. There are no per-type `.pyx.in`/`.pxd.in`
-templates or generated I/O wrappers: all field types use the same generic
-`LatData` codec.
+`ShuffledFieldsReader`. `precision` and `endian` are validated in Python and
+handled by the field I/O layer. A path target for `Field` is a single local
+field file, or a distributed field directory when `new_size_node` is passed;
+a local `SelectedField` file requires an initialized `FieldSelection` on the
+loaded object. Field formats store no dtype tag: the loaded object supplies
+the expected `DataType`. The on-disk specifications are in the
+[qlat formats](formats.md) summary and the
+[field-local](formats/field-local.md),
+[field-distributed](formats/field-distributed.md),
+[field-archive](formats/field-archive.md), and
+[selected-field](formats/selected-field.md) detail pages.
+
+There are no per-type `.pyx.in`/`.pxd.in` templates or generated I/O wrappers:
+all field types use the same generic field I/O API. `LatData` and
+`SelectedPoints`/`PointsSelection` use the separate `.lat`/`.latc` family
+([`lat.md`](../qlat-utils/formats/lat.md)), not the field formats;
+`SelectedPoints` uses its own `save`/`load`/`to_bytes`/`from_bytes` and the
+`to_lat_data`/`from_lat_data` mapping.
 
 ---
 

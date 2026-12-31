@@ -221,6 +221,11 @@ Check containment for a `FieldSelection`.
 
 ### Serialization and I/O
 
+The on-disk `.lati` representation of a `PointsSelection` is specified in
+[points-selection](formats/points-selection.md); the `LatData` `.lat` family
+is documented in [`../qlat-utils/formats/lat.md`](../qlat-utils/formats/lat.md)
+and the overview of all formats in the [qlat formats](formats.md) summary.
+
 ### `save(path: str, *, is_sync_node=True)`
 
 Save to file. When `is_sync_node=True`, writes via synchronized I/O
@@ -447,6 +452,10 @@ Return the global coordinate for the selected element at index `idx`.
 
 (fieldselection-io-and-pickle)=
 ### I/O and Pickle
+
+The on-disk representation is specified in
+[field-selection](formats/field-selection.md); see the
+[qlat formats](formats.md) summary for the overview.
 
 ### `save(path: str) -> int`
 

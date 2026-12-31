@@ -44,6 +44,8 @@ in the ``./scripts`` flow it is installed by ``./scripts/qlat.sh``.
 
    qlat/qlat_fields_io.md
 
+   qlat/formats.md
+
    qlat/qlat_gauge_action.md
 
    qlat/qlat_gauge_fixing.md

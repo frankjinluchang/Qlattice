@@ -197,7 +197,7 @@ coefficients.
 ### `get_data_sig_arr(x, rs, sig_len)`
 
 Return a NumPy array of `sig_len` signature values extracted from the data `x`
-(the single `LatData` class for any of its six dtypes, `np.ndarray`, etc.)
+(the single `LatData` class for any of its seven dtypes, `np.ndarray`, etc.)
 using `RngState` `rs`. The signature is deterministic for a given data value
 and `rs`; a `LatData` input is read through its NumPy view, so its dtype takes
 part in the result.

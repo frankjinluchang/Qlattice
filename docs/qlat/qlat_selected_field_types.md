@@ -149,10 +149,16 @@ sf.load(source, field_name=None, *, precision=None, endian="auto",
 ```
 
 `target`/`source` may be a path or a `ShuffledFieldsWriter`/
-`ShuffledFieldsReader`. I/O is template-free and uses the same generic
-`LatData` codec as `Field`, including the additive `.latc` recommendation for
-`Char` storage. The field name defaults to the derived name when using an
-archive.
+`ShuffledFieldsReader`. `field_name` is required for archive targets/sources
+and rejected for path targets/sources. A local selected-field file stores only
+the selected payload, so loading requires an initialized matching
+`FieldSelection` on the `SelectedField`; archive records can store the
+selection. These use the raw selected-field and archive formats, not
+`LatData`: see [selected-field](formats/selected-field.md),
+[field-archive](formats/field-archive.md), and the
+[qlat formats](formats.md) summary. `SelectedPoints` and `PointsSelection`
+use the separate `LatData` `.lat`/`.latc` family
+([`lat.md`](../qlat-utils/formats/lat.md)).
 
 `SelectedField` values can be passed to `glb_sum_tslice` and to many library
 functions expecting a selected field; use `sf.assign(...)` or `@=` to copy

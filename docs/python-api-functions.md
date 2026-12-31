@@ -39,7 +39,7 @@ Previous evidence for the CUDA-memory fix, geometry-box `Both`, LatData MPI shar
 (about-reading)=
 ### Reading guide
 
-- Use the [Table of contents](#toc) to jump to a package or domain group, and the [Class index](#class-index) to jump directly to any of the 97 public classes.
+- Use the [Table of contents](#toc) to jump to a package or domain group, and the [Class index](#class-index) to jump directly to any of the 98 public classes.
 - Start with **Section 1 (`qlat_utils`)** for the shared foundation (coordinates, matrices, RNG, LatData, QAR, jackknife and fitting, caches, plotting, utilities); **Section 2 (`qlat`)** covers only `qlat`-owned APIs on top of that foundation; **Section 3 (`qlat_ref`)** covers the independent pure-NumPy reference package.
 - Each package section opens with package-specific scope/source notes and ends with its numbered domain groups. Each group has a one-sentence purpose; class blocks follow the prose or function tables for that group. The field type group documents the generic top-level `Field`/`SelectedField`/`SelectedPoints` classes and their bases; there are no generated per-element class families or family tables.
 - Different packages' function names sometimes coincide (for example `RngState`, `Geometry`, and `ColorMatrix` appear in more than one package); use the package sections and the `Module` column to disambiguate. Counts, row counts, and alias reconciliation are in [Appendix A](#appendix-a).
@@ -115,7 +115,7 @@ Previous evidence for the CUDA-memory fix, geometry-box `Both`, LatData MPI shar
 (class-index)=
 ## Class index
 
-Every one of the 75 public classes is linked below. `qlat_utils`, `qlat` and `qlat_ref` class entries point to their class block (the generic `Field`/`SelectedField`/`SelectedPoints` classes have their own blocks, and domain aliases link to their own blocks). Classes are ordered as they appear in the domain sections.
+Every one of the 76 public classes is linked below. `qlat_utils`, `qlat` and `qlat_ref` class entries point to their class block (the generic `Field`/`SelectedField`/`SelectedPoints` classes have their own blocks, and domain aliases link to their own blocks). Classes are ordered as they appear in the domain sections.
 
 **qlat_utils (29 classes)**
 
@@ -134,7 +134,7 @@ Every one of the 75 public classes is linked below. `qlat_utils`, `qlat` and `ql
 | [1.14 JSON serialization and persistent file I/O](#sec-1-14) | [ExtendedEncoder](#cls-qlat-utils-extendedencoder), [ExtendedDecoder](#cls-qlat-utils-extendeddecoder), [QlatEncoder](#cls-qlat-utils-qlatencoder), [QlatDecoder](#cls-qlat-utils-qlatdecoder) |
 | [1.15 Caches and memoization](#sec-1-15) | [Cache](#cls-qlat-utils-cache), [LRUCache](#cls-qlat-utils-lrucache) |
 
-**qlat (36 classes)**
+**qlat (37 classes)**
 
 | Group | Classes |
 |---|---|
@@ -142,7 +142,7 @@ Every one of the 75 public classes is linked below. `qlat_utils`, `qlat` and `ql
 | [2.2 Field classes and domain aliases](#sec-2-2) | [Field](#cls-qlat-field), [SelectedField](#cls-qlat-selectedfield), [SelectedPoints](#cls-qlat-selectedpoints) |
 | [2.3 Field selection, shifting, expansion and communication](#sec-2-3) | [FieldSelection](#cls-qlat-fieldselection), [PointsSelection](#cls-qlat-pointsselection), [SelectedShufflePlan](#cls-qlat-selectedshuffleplan), [CommMarks](#cls-qlat-commmarks), [CommPlan](#cls-qlat-commplan) |
 | [2.4 Field operations, FFT, analysis, truncation and double helpers](#sec-2-4) | [FastFourierTransform](#cls-qlat-fastfouriertransform) |
-| [2.5 Field I/O](#sec-2-5) | [ShuffledBitSet](#cls-qlat-shuffledbitset), [ShuffledFieldsReader](#cls-qlat-shuffledfieldsreader), [ShuffledFieldsWriter](#cls-qlat-shuffledfieldswriter) |
+| [2.5 Field I/O](#sec-2-5) | [ShuffledBitSet](#cls-qlat-shuffledbitset), [ShuffledFieldsReader](#cls-qlat-shuffledfieldsreader), [ShuffledFieldsWriter](#cls-qlat-shuffledfieldswriter), [CompressedEigenSystemData](#cls-qlat-compressedeigensystemdata) |
 | [2.6 Gauge fields, gauge fixing and topology](#sec-2-6) | [GaugeField](#cls-qlat-gaugefield), [GaugeTransform](#cls-qlat-gaugetransform), [GaugeAction](#cls-qlat-gaugeaction) |
 | [2.8 Fermion, QM and scalar actions; FTHMC](#sec-2-8) | [FermionAction](#cls-qlat-fermionaction), [ScalarAction](#cls-qlat-scalaraction), [QMAction](#cls-qlat-qmaction), [FlowInfo](#cls-qlat-flowinfo) |
 | [2.9 Pure-gauge HMC](#sec-2-9) | [GaugeMomentum](#cls-qlat-gaugemomentum) |
@@ -927,7 +927,7 @@ The QAR archive reader/writer (`QarFile`), virtual file abstraction (`QFile`), n
 (sec-1-13)=
 ### 1.13 LatData containers and lattice-data I/O
 
-Single-class `LatData` container for the seven base `DataType` storage values (`DataType.ComplexD` default, `DataType.RealD`, `DataType.ComplexF`, `DataType.RealF`, `DataType.Long`, `DataType.Int`, `DataType.Char`) with named dimensions and string labels, NumPy/buffer conversion, MPI collectives, `.lat` serialization (`.latc` recommendation for `Char`) and load/save helpers. Python arithmetic operators and `set_zero()` are removed; use the writable zero-copy `np.asarray(ld)` view (the `to_numpy()` copy is not for in-place work). `dtype=` accepts a `DataType` singleton only (or `None` where optional); `LatData.dtype` returns a `DataType`, while `to_numpy().dtype` and `np.asarray(ld).dtype` remain `np.dtype`. `DataType` is defined in `qlat_utils.types` (§1.4) and has 23 canonical members plus 3 input aliases; `LatData` accepts only the 7 base storage dtypes. Module-level data objects `DEFAULT_DTYPE` (`DataType.ComplexD`) and `SUPPORTED_DTYPES` (the 7-member base tuple) are exported from `qlat_utils.lat_data`. The old typed shims (`LatDataRealF`/`LatDataInt`/`LatDataLong`) and typed factories/loaders are removed; there is no legacy element-descriptor type vocabulary in the public API. Python `qnorm()` always returns float for all seven base dtypes (approximate-only double accumulator); `LatData.bcast()`/`glb_sum_in_place()` return self and `glb_sum()` returns a copy. C++ storage is the element-tagged `LatDataT<T>` container over the 7 base tags (`Char` added), the type-erased handle is `struct API LatData`, and `DataView` is the non-owning runtime-typed public-field struct. All 23 `DataType` values are valid for fields and `DataView`; only the 7 base values are valid `LatData` storage dtypes. Field I/O is template-free and uses the generic `LatData` codec. See `docs/qlat-utils/qlat_lat_data.md` and `docs/contents/latdata-migration.md`.
+Single-class `LatData` container for the seven base `DataType` storage values (`DataType.ComplexD` default, `DataType.RealD`, `DataType.ComplexF`, `DataType.RealF`, `DataType.Long`, `DataType.Int`, `DataType.Char`) with named dimensions and string labels, NumPy/buffer conversion, MPI collectives, `.lat` serialization (`.latc` recommendation for `Char`) and load/save helpers. Python arithmetic operators and `set_zero()` are removed; use the writable zero-copy `np.asarray(ld)` view (the `to_numpy()` copy is not for in-place work). `dtype=` accepts a `DataType` singleton only (or `None` where optional); `LatData.dtype` returns a `DataType`, while `to_numpy().dtype` and `np.asarray(ld).dtype` remain `np.dtype`. `DataType` is defined in `qlat_utils.types` (§1.4) and has 23 canonical members plus 3 input aliases; `LatData` accepts only the 7 base storage dtypes. Module-level data objects `DEFAULT_DTYPE` (`DataType.ComplexD`) and `SUPPORTED_DTYPES` (the 7-member base tuple) are exported from `qlat_utils.lat_data`. The old typed shims (`LatDataRealF`/`LatDataInt`/`LatDataLong`) and typed factories/loaders are removed; there is no legacy element-descriptor type vocabulary in the public API. Python `qnorm()` always returns float for all seven base dtypes (approximate-only double accumulator); `LatData.bcast()`/`glb_sum_in_place()` return self and `glb_sum()` returns a copy. C++ storage is the element-tagged `LatDataT<T>` container over the 7 base tags (`Char` added), the type-erased handle is `struct API LatData`, and `DataView` is the non-owning runtime-typed public-field struct. All 23 `DataType` values are valid for fields and `DataView`; only the 7 base values are valid `LatData` storage dtypes. Field I/O is template-free through the type-erased field I/O layer, not `LatData`: `Field`/`SelectedField` use their own raw field formats, while `SelectedPoints`/`PointsSelection` serialize through `LatData` and `.lat`/`.latc`. See the [qlat formats](qlat/formats.md) summary and `docs/qlat/qlat_fields_io.md` for the field specifications, and `docs/qlat-utils/qlat_lat_data.md` for `LatData`; the migration notes are in `docs/contents/latdata-migration.md`.
 
 
 (cls-qlat-utils-latdata)=
@@ -1270,7 +1270,7 @@ its own attribute with the same name:
 | Name | `qlat` object | `qlat_utils` object | Difference |
 |---|---|---|---|
 | `q` | class `qlat.selected_points_io.q` (module-local namespace helper) | class `qlat_utils.parallel.q` (module-local namespace helper) | Different internal helper classes; neither is public API, and `qlat.q` is excluded from this inventory. |
-| `c` | module `qlat.c` — package API aggregator / extension loader (`__all__` has 203 names) | module `qlat_utils.c` — core-package native loader/aggregator (its API is documented in Section 1 (`qlat_utils`)) | Different modules. |
+| `c` | module `qlat.c` — package API aggregator / extension loader (`__all__` has 204 names) | module `qlat_utils.c` — core-package native loader/aggregator (its API is documented in Section 1 (`qlat_utils`)) | Different modules. |
 | `utils_io` | compiled module `qlat.utils_io` — lock management, shutdown, time limits (`check_stop`, `check_time_limit`, `obtain_lock`, `qquit`, `release_lock`; see section 2.16) | pure-Python module `qlat_utils.utils_io` — file/JSON/pickle I/O helpers (documented in Section 1 (`qlat_utils`)) | Different modules with unrelated APIs. |
 
 All other `qlat_utils` top-level names (including the non-callable
@@ -1682,6 +1682,22 @@ Shuffled binary field readers/writers, field-list management utilities and selec
 | `new_size_node` | `()` | — |
 | `path` | `()` | — |
 | `write` | `(fn, obj)` | — |
+
+(cls-qlat-compressedeigensystemdata)=
+#### CompressedEigenSystemData
+
+- **Constructor:** `CompressedEigenSystemData()` (`__init__` in `qlat/qlat/fields_io.py`).
+- **Module:** `qlat.fields_io`
+- **Inheritance:** none public (subclasses the private Cython handle `CompressedEigenSystemDataCore`)
+- **Purpose:** Opaque handle for loading and saving a compressed-eigen archive. `load(path)` is collective, returns `self` and replaces the handle state only after all checks succeed; `save(path)` is collective and returns `None`. Both require the archive node grid to match the current node grid.
+- **Methods:** Only `load` and `save` are public. There are no `compress`, `decompress`, `eigen_system_repartition`, `check_compressed_eigen_vectors`, metadata, eigenvalue or raw-payload methods/attributes.
+
+| Method | Signature | Origin/Notes |
+|---|---|---|
+| `load` | `(path)` | Returns `self`; `path` accepts `str`, `bytes` or `os.PathLike`. Missing `metadata.txt` or `eigen-values.txt` raises `FileNotFoundError`; malformed metadata, malformed/truncated/invalid `eigen-values.txt` (including extra tokens or lines and a missing final newline) or count mismatch, node-layout mismatch, or a node-file missing/read/size/CRC failure raises `ValueError`. These archive-content load errors are collective, raised on every rank; a failed load leaves the handle unchanged. |
+| `save` | `(path)` | Returns `None`; an uninitialized handle raises `ValueError` before creating the destination, and node-layout or eigenvalue-count checks raise `ValueError`. |
+
+The archive specification is in the [compressed eigenvector archive format](qlat/formats/compressed-eigen.md). The module-level helpers `q.check_compressed_eigen_vectors(path)` and `q.eigen_system_repartition(new_size_node, path, path_new='')` operate on archive paths; they are not methods of this class.
 
 | Function | Signature | Module |
 |---|---|---|
@@ -2492,7 +2508,7 @@ All 53 installed public `qlat` submodules (excluding `__main__`). Section number
 
 | Module | Section(s) | Public definitions | Notes |
 |---|---|---|---|
-| `qlat.c` | — | 0 functions, 0 classes | API aggregator/extension loader; `__all__` = 203 top-level names (172 functions, 26 classes, 5 data); defines no callables of its own. |
+| `qlat.c` | — | 0 functions, 0 classes | API aggregator/extension loader; `__all__` = 204 top-level names (172 functions, 27 classes, 5 data); defines no callables of its own. |
 | `qlat.cgfhmc` | 2.10 | 19 functions, 0 classes | — |
 | `qlat.contract_field` | 2.11 | 1 function, 0 classes | — |
 | `qlat.contract_hvp` | 2.11 | 1 function, 0 classes | — |
@@ -2508,7 +2524,7 @@ All 53 installed public `qlat` submodules (excluding `__main__`). Section number
 | `qlat.field_types` | 2.2 | 0 functions, 1 class (`Field`) | Generic handle; no generated per-element classes. |
 | `qlat.field_utils` | 2.3, 2.4 | 12 functions, 2 classes | — |
 | `qlat.field_utils_utils` | 2.3, 2.4 | 9 functions, 1 class | — |
-| `qlat.fields_io` | 2.5 | 8 functions, 3 classes | — |
+| `qlat.fields_io` | 2.5 | 8 functions, 4 classes | — |
 | `qlat.fields_io_utils` | 2.5 | 2 functions, 0 classes | — |
 | `qlat.flow_scale` | 2.7 | 6 functions, 0 classes | — |
 | `qlat.fthmc` | 2.8 | 9 functions, 1 class | — |
@@ -3572,25 +3588,25 @@ This appendix reproduces the coverage statements and counts supplied by the thre
 
 **Name-set validation.**
 
-- qlat-owned top-level callables: **325 functions + 39 classes = 364**, all 39 classes exported at package top level; no module-only classes remain (the 54 generated `Field{T}`/`SelectedField{T}`/`SelectedPoints{T}` classes were removed).
+- qlat-owned top-level callables: **325 functions + 40 classes = 365**, all 40 classes exported at package top level; no module-only classes remain (the 54 generated `Field{T}`/`SelectedField{T}`/`SelectedPoints{T}` classes were removed).
 - Module-only qlat-owned functions: **47 function objects (46 distinct names; `is_initialized` is also exported from another module as a distinct object)** (included in groups with `qlat.<module>.<name>` names; 19 of them are the `qlat.vector_utils` legacy group 17).
-- Total qlat-owned public functions documented: **372** (325 top-level + 47 module-only objects); total qlat-owned public classes: **39** (all top-level).
+- Total qlat-owned public functions documented: **372** (325 top-level + 47 module-only objects); total qlat-owned public classes: **40** (all top-level).
 - Generic handles: `Field`, `SelectedField` and `SelectedPoints` are the only public classes in `qlat.field`; they are documented above and have no public base classes; the domain aliases (`GaugeField`, `GaugeTransform`, `GaugeMomentum`, `Prop`, `SelProp`, `PselProp`, `SpinProp`, `FermionField4d`, `CommMarks`) are convenience subclasses fixing dtype/multiplicity.
-- Re-exported `qlat_utils` public callables (not counted here; in Section 1 (`qlat_utils`)): 378 (45 classes + 333 functions). Including them, `qlat` exposes 742 package-owned top-level callables.
-- Validated against `qlat.c.__all__` (203 names = 172 functions + 26 classes + 5 data): every name is present at `qlat` top level as the identical object. The remaining top-level qlat-owned names are 153 functions and 13 classes not listed in `qlat.c.__all__` (supplied by the other qlat modules, both pure-Python and Cython), plus 19 further qlat-owned non-callable names (24 total minus the 5 in `qlat.c.__all__`). `qlat.field_type_dict` defines data only; `qlat.c` defines no callables of its own.
+- Re-exported `qlat_utils` public callables (not counted here; in Section 1 (`qlat_utils`)): 378 (45 classes + 333 functions). Including them, `qlat` exposes 743 package-owned top-level callables.
+- Validated against `qlat.c.__all__` (204 names = 172 functions + 27 classes + 5 data): every name is present at `qlat` top level as the identical object. The remaining top-level qlat-owned names are 153 functions and 13 classes not listed in `qlat.c.__all__` (supplied by the other qlat modules, both pure-Python and Cython), plus 19 further qlat-owned non-callable names (24 total minus the 5 in `qlat.c.__all__`). `qlat.field_type_dict` defines data only; `qlat.c` defines no callables of its own.
 - Modules: 53 installed public submodules; 51 contain public callables, while `qlat.c` (aggregator) and `qlat.field_type_dict` (data) define none.
 
 **Method coverage.**
 
-- Classes with at least one public method (own or inherited): **34 of 39**; classes with none: `EigSystem`, `Inverter`, `InverterDwfFreeField`, `InverterGaugeTransform`, `ShuffledBitSet`.
-- Sum of per-class public method names (non-dunder, including inherited, before deduplication): **805**.
-- Method table rows emitted in this section (deduplicated via base-class cross-references, with full base-class tables): **306**.
+- Classes with at least one public method (own or inherited): **35 of 40**; classes with none: `EigSystem`, `Inverter`, `InverterDwfFreeField`, `InverterGaugeTransform`, `ShuffledBitSet`.
+- Sum of per-class public method names (non-dunder, including inherited, before deduplication): **807**.
+- Method table rows emitted in this section (deduplicated via base-class cross-references, with full base-class tables): **308**.
 - Inverter classes invoke inversion via the excluded operator dunder `__mul__`; this is noted in their purposes. Properties/attributes and all other operator dunders are outside the method tables by the stated convention.
 
 **Signature coverage and provenance.**
 
 - Function signatures: 372/372 from runtime `inspect.signature()`; no function/method signature gaps.
-- Constructor signatures: 39/39 classes have a documented signature. 31 Cython classes use the workspace source `__init__`/`__cinit__`, including 5 implicit no-argument constructors (`Field`, `SelectedField`, `SelectedPoints`, `CommPlan`, `Inverter`); 8 pure-Python classes use `inspect.signature()`. Cython-declared type annotations/`not None` constraints are omitted; defaults, keyword-only markers and `*args` are preserved.
+- Constructor signatures: 40/40 classes have a documented signature. 31 Cython classes use the workspace source `__init__`/`__cinit__`, including 5 implicit no-argument constructors (`Field`, `SelectedField`, `SelectedPoints`, `CommPlan`, `Inverter`); 9 pure-Python classes use `inspect.signature()`. Cython-declared type annotations/`not None` constraints are omitted; defaults, keyword-only markers and `*args` are preserved.
 - Classes with `*args` constructors state their accepted forms (transcribed from the dispatch code/source docstrings in the workspace `.pyx` files): `Geometry`, `FieldSelection`, `PointsSelection`, `SelectedShufflePlan`, `CurrentMoments`, `Field`, `SelectedField`, `SelectedPoints`, and the domain alias subclasses (`GaugeField`, `GaugeTransform`, `GaugeMomentum`, `Prop`, `SelProp`, `PselProp`, `SpinProp`, `FermionField4d`, `CommMarks`).
 - `qlat` exports no public underscore-prefixed callables at top level (only dunder/module metadata), so none are added beyond the rules above.
 
@@ -3599,13 +3615,13 @@ This appendix reproduces the coverage statements and counts supplied by the thre
 **Counts summary.**
 
 - Owned top-level functions: 325
-- Owned top-level classes: 39
+- Owned top-level classes: 40
 - Added module-only functions: 47 function objects (46 distinct names)
 - Added module-only classes: 0
 - Total function rows: 372
-- Classes with methods: 34
-- Total method rows: 306
-- Class blocks (individual): 39
+- Classes with methods: 35
+- Total method rows: 308
+- Class blocks (individual): 40
 - Top-level qlat-owned non-callable names: 24 (20 configuration/constants + 4 exported runtime-state names)
 
 **Re-export note.** All `qlat_utils` public names re-exported by `qlat` (378 callables plus shared data) are documented in Section 1 (`qlat_utils`) and are intentionally not repeated here; only the three collisions (`q`, `c`, `utils_io`) are recorded in the introduction.
@@ -3751,13 +3767,13 @@ The counts above are the counts supplied by the three package sections. They are
 | Package | Function rows | Public classes | Method rows | Basis and alias accounting |
 |---|---:|---:|---:|---|
 | `qlat_utils` | current | 29 public classes | current | Function and class counts reflect the clean `DataType`/generic-field API: legacy element-descriptor classes are removed; `DataType` is the single 23-member type selector and `LatData` has the 7 base storage dtypes. `qlat_utils.c.__all__` is a re-export manifest and adds no rows. |
-| `qlat` (owned APIs only) | 372 | 39 | 306 | 325 top-level + 47 module-only qlat-owned function objects (46 distinct names); all 39 qlat-owned classes are top-level (the 54 generated module-only classes are removed). The 306 rows cover 805 per-class public method names before deduplication, via full base-class tables and cross-references. The 378 re-exported `qlat_utils` callables and shared data are documented in Section 1 and are not counted or repeated here. |
+| `qlat` (owned APIs only) | 372 | 40 | 308 | 325 top-level + 47 module-only qlat-owned function objects (46 distinct names); all 40 qlat-owned classes are top-level (the 54 generated module-only classes are removed). The 308 rows cover 807 per-class public method names before deduplication, via full base-class tables and cross-references. The 378 re-exported `qlat_utils` callables and shared data are documented in Section 1 and are not counted or repeated here. |
 | `qlat_ref` | 80 | 10 | 107 | 80 rows = 68 rows matching top-level function-export objects + 3 `fix_*` rows (labeled `qlat_ref.gauge_fixing`, serving the canonical drivers and, by identical signature, the top-level `qlat_ref.gauge` wrappers) + 7 `qlat_ref.rng` helper rows + 2 `qlat_ref.gauge` defaulted-accessor rows. The rows (plus alias notes for the 3 wrapper objects) cover the 93 public callables defined in the 14 modules (10 classes + 82 non-underscore functions + `_fix_gauge`): the 12 module-only function objects are 7 RNG helpers + 3 canonical `gauge_fixing.fix_*` drivers + 2 facade accessors, where the 3 canonical drivers share names with the top-level forwarding wrappers and the 2 accessors share names with the top-level `observables` functions; the 2 accessor rows are labeled `qlat_ref.gauge`, and the wrappers share the canonical rows rather than adding duplicate rows. 107 method rows include 30 inherited `FieldColorMatrix` rows (10 each under `GaugeField`, `GaugeTransform`, and `GaugeMomentum`). |
-| **All three** | **846** | **97** | **600** | Row totals: 394+372+80 function rows, 48+39+10 classes, 187+306+107 method rows. |
+| **All three** | **846** | **98** | **602** | Row totals: 394+372+80 function rows, 48+40+10 classes, 187+308+107 method rows. |
 
 Cross-package alias rules used in these counts:
 
 - `qlat_utils` is canonical. Its 378 top-level callables (45 classes + 333 functions) are the same objects at the `qlat` top level and are counted only in Section 1. The 25 `qlat_utils`-origin non-callable data names shared at top level are likewise documented once (§1.18), and `qlat` counts only its own 24 data names (§2.18). The two non-callable totals therefore reconcile to `qlat`'s 49 public top-level data names (24 + 25).
 - The three `qlat_utils`/`qlat` collisions (`q`, `c`, `utils_io`) are different objects in the two packages and are documented in Section 2's package notes; they are not counted as re-exports of each other.
 - `qlat_ref` is independent and pure-NumPy. Its 10 classes are each defined in one module; every other module binding of those names is an alias and is not counted again. Its `qlat_ref.gauge` facade has 44 `__all__` entries (5 facade-local wrappers + 39 re-exports) and is accounted for in §3.11 and Appendix A.3; no HMC, smearing, or Wilson-flow names are re-exported there.
-- The row totals (846 functions, 97 classes, 600 methods) are the sums of the package-section rows. They should not be read as a count of unique objects across the three packages, because packages intentionally mirror names (for example `Geometry`, `ColorMatrix`, `RngState`, `GaugeField`, `GaugeAction`, `FieldRealD`) and because base-class cross-references make some rows stand for multiple class methods.
+- The row totals (846 functions, 98 classes, 602 methods) are the sums of the package-section rows. They should not be read as a count of unique objects across the three packages, because packages intentionally mirror names (for example `Geometry`, `ColorMatrix`, `RngState`, `GaugeField`, `GaugeAction`, `FieldRealD`) and because base-class cross-references make some rows stand for multiple class methods.

@@ -34,8 +34,8 @@ managing lattice QCD data files. Each subcommand is implemented in a separate sc
 under `qlat_utils/scripts/`.
 
 The `lat-data-glimpse` and `lat-data-diff` tools use the single `LatData` class and
-read the `.lat` format (all four element-kind headers and all six
-`DataType` dtypes); old `.lat` files are accepted, old pickles are **not**
+read the `.lat` format (all five element-kind headers and all seven
+`DataType` storage dtypes); old `.lat` files are accepted, old pickles are **not**
 supported (new v1 pickles use a 4-tuple whose dtype element is a `DataType`
 member name).  See [`qlat_lat_data`](qlat_lat_data.md) and
 [the migration guide](../contents/latdata-migration.md).
@@ -92,8 +92,8 @@ Load and display the contents of one or more `LatData` files (`.lat`
 format) via the generic loader, which auto-detects the dtype from the
 element-kind header and the trailing hidden `re-im` dimension:
 
-- old `.lat`, `.latf`, `.lati` and `.latl` files of all six `DataType`
-  storage dtypes (`ComplexD`, `RealD`, `ComplexF`, `RealF`, `Long`, `Int`) and
+- `.lat`, `.latf`, `.lati`, `.latl` and `.latc` files of all seven `DataType`
+  storage dtypes (`ComplexD`, `RealD`, `ComplexF`, `RealF`, `Long`, `Int`, `Char`) and
   scalar/empty/regular shapes are accepted;
 - each file is loaded with the single `LatData` class and its contents are
   printed to stdout with a `# '<filename>'` header line followed by `show()`
@@ -190,8 +190,8 @@ python3 -m qlat_utils qar <action> [args...]
 ```
 
 Full QAR archive management tool. Supports actions such as creating, extracting,
-listing, and verifying QAR archives. This is a more feature-rich version of
-`qar-glimpse` with additional operations.
+listing, indexing, copying, and concatenating QAR archive files. This is a more
+feature-rich version of `qar-glimpse` with additional operations.
 
 ---
 

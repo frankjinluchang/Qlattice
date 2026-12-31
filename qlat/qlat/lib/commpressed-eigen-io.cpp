@@ -1,5 +1,9 @@
 #include <qlat/compressed-eigen-io.h>
 
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
 namespace qlat
 {  //
 
@@ -91,72 +95,96 @@ CompressedEigenSystemInfo read_compressed_eigen_system_info(
   TIMER_VERBOSE("read_compressed_eigen_system_info");
   CompressedEigenSystemDenseInfo cesdi;
   std::vector<crc32_t> crcs;
+  std::string error;
   if (get_id_node() == 0) {
-    std::vector<std::string> lines = qgetlines(root + "/metadata.txt");
-    for (Int i = 0; i < 4; ++i) {
-      reads(cesdi.node_site[i], info_get_prop(lines, ssprintf("s[%d] = ", i)));
-      reads(cesdi.block_site[i], info_get_prop(lines, ssprintf("b[%d] = ", i)));
-      Int nb;
-      reads(nb, info_get_prop(lines, ssprintf("nb[%d] = ", i)));
-      Qassert(cesdi.node_site[i] == nb * cesdi.block_site[i]);
-    }
-    reads(cesdi.ls, info_get_prop(lines, ssprintf("s[4] = ")));
-    Int b5, nb5;
-    reads(b5, info_get_prop(lines, ssprintf("b[4] = ")));
-    reads(nb5, info_get_prop(lines, ssprintf("nb[4] = ")));
-    Qassert(b5 == cesdi.ls);
-    Qassert(nb5 == 1);
-    reads(cesdi.neig, info_get_prop(lines, "neig = "));
-    reads(cesdi.nkeep, info_get_prop(lines, "nkeep = "));
-    reads(cesdi.nkeep_single, info_get_prop(lines, "nkeep_single = "));
-    Int blocks;
-    reads(blocks, info_get_prop(lines, "blocks = "));
-    Qassert(blocks == volume(cesdi.node_site / cesdi.block_site));
-    reads(cesdi.FP16_COEF_EXP_SHARE_FLOATS,
-          info_get_prop(lines, "FP16_COEF_EXP_SHARE_FLOATS = "));
-    for (Long idx = 0; true; ++idx) {
-      const std::string value =
-          info_get_prop(lines, ssprintf("crc32[%d] = ", idx));
-      if (value == "") {
-        break;
+    try {
+      std::vector<std::string> lines = qgetlines(root + "/metadata.txt");
+      for (Int i = 0; i < 4; ++i) {
+        reads(cesdi.node_site[i],
+              info_get_prop(lines, ssprintf("s[%d] = ", i)));
+        reads(cesdi.block_site[i],
+              info_get_prop(lines, ssprintf("b[%d] = ", i)));
+        Int nb;
+        reads(nb, info_get_prop(lines, ssprintf("nb[%d] = ", i)));
+        Qassert(cesdi.node_site[i] > 0);
+        Qassert(cesdi.block_site[i] > 0);
+        Qassert(nb > 0);
+        Qassert(cesdi.node_site[i] == nb * cesdi.block_site[i]);
       }
-      crcs.push_back(read_crc32(value));
-    }
-    cesdi.total_site = Coordinate();
-    for (Int i = 0; i < 4; ++i) {
-      const std::string str_gs = info_get_prop(lines, ssprintf("gs[%d] = ", i));
-      if (str_gs != "") {
-        reads(cesdi.total_site[i], str_gs);
+      reads(cesdi.ls, info_get_prop(lines, ssprintf("s[4] = ")));
+      Qassert(cesdi.ls > 0);
+      Int b5, nb5;
+      reads(b5, info_get_prop(lines, ssprintf("b[4] = ")));
+      reads(nb5, info_get_prop(lines, ssprintf("nb[4] = ")));
+      Qassert(b5 == cesdi.ls);
+      Qassert(nb5 == 1);
+      reads(cesdi.neig, info_get_prop(lines, "neig = "));
+      Qassert(cesdi.neig >= 0);
+      reads(cesdi.nkeep, info_get_prop(lines, "nkeep = "));
+      Qassert(cesdi.nkeep >= 0);
+      reads(cesdi.nkeep_single, info_get_prop(lines, "nkeep_single = "));
+      Qassert(cesdi.nkeep_single >= 0);
+      Qassert(cesdi.nkeep_single <= cesdi.nkeep);
+      Int blocks;
+      reads(blocks, info_get_prop(lines, "blocks = "));
+      Qassert(blocks == volume(cesdi.node_site / cesdi.block_site));
+      reads(cesdi.FP16_COEF_EXP_SHARE_FLOATS,
+            info_get_prop(lines, "FP16_COEF_EXP_SHARE_FLOATS = "));
+      Qassert(cesdi.FP16_COEF_EXP_SHARE_FLOATS > 0);
+      for (Long idx = 0; true; ++idx) {
+        const std::string value =
+            info_get_prop(lines, ssprintf("crc32[%d] = ", idx));
+        if (value == "") {
+          break;
+        }
+        crcs.push_back(read_crc32(value));
       }
-    }
-    const Long global_volume = crcs.size() * volume(cesdi.node_site);
-    if (cesdi.total_site == Coordinate()) {
-      if (64 * 64 * 64 * 128 == global_volume) {
-        cesdi.total_site = Coordinate(64, 64, 64, 128);
-      } else if (48 * 48 * 48 * 96 == global_volume) {
-        cesdi.total_site = Coordinate(48, 48, 48, 96);
-      } else if (48 * 48 * 48 * 64 == global_volume) {
-        cesdi.total_site = Coordinate(48, 48, 48, 64);
-      } else if (24 * 24 * 24 * 64 == global_volume) {
-        cesdi.total_site = Coordinate(24, 24, 24, 64);
-      } else if (32 * 32 * 32 * 64 == global_volume) {
-        cesdi.total_site = Coordinate(32, 32, 32, 64);
-      } else if (16 * 16 * 16 * 32 == global_volume) {
-        cesdi.total_site = Coordinate(16, 16, 16, 32);
-      } else {
-        cesdi.total_site = cesdi.node_site;
-        cesdi.total_site[3] *= crcs.size();
+      cesdi.total_site = Coordinate();
+      for (Int i = 0; i < 4; ++i) {
+        const std::string str_gs =
+            info_get_prop(lines, ssprintf("gs[%d] = ", i));
+        if (str_gs != "") {
+          reads(cesdi.total_site[i], str_gs);
+        }
       }
-      displayln_info(0, fname + ssprintf(": using guessed total_site=%s",
-                                         show(cesdi.total_site).c_str()));
+      const Long global_volume = crcs.size() * volume(cesdi.node_site);
+      if (cesdi.total_site == Coordinate()) {
+        if (64 * 64 * 64 * 128 == global_volume) {
+          cesdi.total_site = Coordinate(64, 64, 64, 128);
+        } else if (48 * 48 * 48 * 96 == global_volume) {
+          cesdi.total_site = Coordinate(48, 48, 48, 96);
+        } else if (48 * 48 * 48 * 64 == global_volume) {
+          cesdi.total_site = Coordinate(48, 48, 48, 64);
+        } else if (24 * 24 * 24 * 64 == global_volume) {
+          cesdi.total_site = Coordinate(24, 24, 24, 64);
+        } else if (32 * 32 * 32 * 64 == global_volume) {
+          cesdi.total_site = Coordinate(32, 32, 32, 64);
+        } else if (16 * 16 * 16 * 32 == global_volume) {
+          cesdi.total_site = Coordinate(16, 16, 16, 32);
+        } else {
+          cesdi.total_site = cesdi.node_site;
+          cesdi.total_site[3] *= crcs.size();
+        }
+        displayln_info(0, fname + ssprintf(": using guessed total_site=%s",
+                                           show(cesdi.total_site).c_str()));
+      }
+      Qassert(volume(cesdi.total_site) == global_volume);
+      const std::string str_gs5 = info_get_prop(lines, ssprintf("gs[4] = "));
+      if (str_gs5 != "") {
+        Int gs5;
+        reads(gs5, str_gs5);
+        Qassert(cesdi.ls == gs5);
+      }
+    } catch (const std::exception& e) {
+      error = e.what();
+    } catch (...) {
+      error = "unknown error while reading metadata.";
     }
-    Qassert(volume(cesdi.total_site) == global_volume);
-    const std::string str_gs5 = info_get_prop(lines, ssprintf("gs[4] = "));
-    if (str_gs5 != "") {
-      Int gs5;
-      reads(gs5, str_gs5);
-      Qassert(cesdi.ls == gs5);
-    }
+  }
+  bcast(error);
+  if (not error.empty()) {
+    throw std::invalid_argument(
+        "ValueError: malformed compressed-eigen metadata: " + error);
   }
   bcast(Vector<Char>((Char*)&cesdi, sizeof(CompressedEigenSystemDenseInfo)));
   crcs.resize(volume(cesdi.total_site / cesdi.node_site));
@@ -702,10 +730,10 @@ crc32_t block_data_crc(const CompressedEigenSystemData& cesd,
   return block_data_crc_host(host.get(), cesd, xl, cesi, xl_file);
 }
 
-std::vector<crc32_t> load_node_data(CompressedEigenSystemData& cesd,
-                                    const CompressedEigenSystemInfo& cesi,
-                                    const std::string& path)
-// interface
+static std::vector<crc32_t> load_node_data_impl(
+    CompressedEigenSystemData& cesd, const CompressedEigenSystemInfo& cesi,
+    const std::string& path, const bool is_checking_local_crc)
+// local node I/O only; the caller is responsible for any collective checks.
 // cesd need to be initialized beforehand (or the machine layout will be used)
 {
   TIMER_VERBOSE_FLOPS("load_node_data");
@@ -759,7 +787,7 @@ std::vector<crc32_t> load_node_data(CompressedEigenSystemData& cesd,
 #pragma omp critical
     crcs[idx] ^= crc;
   }
-  if (cesd.geo().geon.size_node == cesi.total_node) {
+  if (is_checking_local_crc and cesd.geo().geon.size_node == cesi.total_node) {
     const Int id_node = cesd.geo().geon.id_node;
     if (crcs[id_node] == cesi.crcs[id_node]) {
       displayln(fname + ssprintf(": crc check successfull."));
@@ -774,6 +802,15 @@ std::vector<crc32_t> load_node_data(CompressedEigenSystemData& cesd,
     }
   }
   return crcs;
+}
+
+std::vector<crc32_t> load_node_data(CompressedEigenSystemData& cesd,
+                                    const CompressedEigenSystemInfo& cesi,
+                                    const std::string& path)
+// interface
+// cesd need to be initialized beforehand (or the machine layout will be used)
+{
+  return load_node_data_impl(cesd, cesi, path, true);
 }
 
 crc32_t save_node_data(const CompressedEigenSystemData& cesd,
@@ -944,30 +981,118 @@ std::vector<crc32_t> load_node(CompressedEigenSystemBases& cesb,
   return crcs;
 }
 
+static std::string read_eigen_values_record(const std::string& line,
+                                            const std::string& what)
+{
+  if (line.empty() or line.back() != '\n') {
+    throw std::invalid_argument("ValueError: " + what +
+                                " is missing a newline terminator.");
+  }
+  const std::vector<std::string> tokens = split_line_with_spaces(line);
+  if (tokens.size() != 1) {
+    throw std::invalid_argument("ValueError: " + what +
+                                " must contain exactly one token.");
+  }
+  return tokens[0];
+}
+
+static Long read_eigen_values_count_line(const std::string& line)
+{
+  const std::string token =
+      read_eigen_values_record(line, "eigen-values count line");
+  std::istringstream in(token);
+  Long value = 0;
+  const bool ok = static_cast<bool>(in >> value);
+  in >> std::ws;
+  if (not ok or not in.eof()) {
+    throw std::invalid_argument("ValueError: eigen-values count token '" +
+                                token + "' is not an integer.");
+  }
+  if (value < 0) {
+    throw std::invalid_argument(
+        "ValueError: eigen-values count must be non-negative.");
+  }
+  return value;
+}
+
+static RealD read_eigen_values_value_line(const std::string& line,
+                                          const Long idx)
+{
+  const std::string token =
+      read_eigen_values_record(line, "eigen-values line " + show(idx + 1));
+  std::istringstream in(token);
+  RealD value = 0.0;
+  const bool ok = static_cast<bool>(in >> value);
+  in >> std::ws;
+  if (not ok or not in.eof()) {
+    throw std::invalid_argument("ValueError: eigen-values token '" + token +
+                                "' at index " + show(idx) +
+                                " is not a valid number.");
+  }
+  return value;
+}
+
 std::vector<RealD> read_eigen_values(const std::string& path)
 {
   TIMER_VERBOSE("read_eigen_values");
   Long n_eigen_values = 0;
   std::vector<RealD> vals;
+  std::string error;
   if (0 == get_id_node()) {
-    const std::string filename = path + "/eigen-values.txt";
-    QFile file = qfopen(filename, "r");
-    Qassert(not file.null());
-    n_eigen_values = read_long(qgetline(file));
-    glb_sum_in_place(n_eigen_values);
-    vals.resize(n_eigen_values, 0.0);
-    displayln(fname + ssprintf("Reading %d eigen-values.\n", n_eigen_values));
-    for (Int k = 0; k < n_eigen_values; k++) {
-      vals[k] = read_double(qgetline(file));
-      displayln(ssprintf("%d %24.17E", k, sqrt(vals[k])));
+    try {
+      std::vector<std::string> records = qgetlines(path + "/eigen-values.txt");
+      while (not records.empty() and records.back().empty()) {
+        records.pop_back();
+      }
+      if (records.empty()) {
+        throw std::invalid_argument("ValueError: eigen-values file is empty.");
+      }
+      n_eigen_values = read_eigen_values_count_line(records[0]);
+      if ((Long)records.size() != n_eigen_values + 1) {
+        throw std::invalid_argument("ValueError: eigen-values file contains " +
+                                    show((Long)records.size() - 1) +
+                                    " value line(s) but its count is " +
+                                    show(n_eigen_values) + ".");
+      }
+      displayln(fname +
+                ssprintf("Reading %ld eigen-values.\n", n_eigen_values));
+      for (Long k = 0; k < n_eigen_values; ++k) {
+        vals.push_back(read_eigen_values_value_line(records[k + 1], k));
+        displayln(ssprintf("%ld %24.17E", k, sqrt(vals.back())));
+      }
+    } catch (const std::exception& e) {
+      error = e.what();
+    } catch (...) {
+      error = "unknown error while reading eigen-values.";
     }
-    qfclose(file);
-  } else {
-    glb_sum_in_place(n_eigen_values);
-    vals.resize(n_eigen_values, 0.0);
   }
+  bcast(error);
+  if (not error.empty()) {
+    throw std::invalid_argument(
+        "ValueError: malformed compressed-eigen eigen-values: " + error);
+  }
+  glb_sum_in_place(n_eigen_values);
+  vals.resize(n_eigen_values, 0.0);
   bcast(get_data(vals));
   return vals;
+}
+
+static void write_eigen_values(const vector<RealD>& eigen_values,
+                               const std::string& path)
+{
+  if (get_id_node() != 0) {
+    return;
+  }
+  TIMER_VERBOSE("write_eigen_values");
+  const std::string fn = path + "/eigen-values.txt";
+  QFile fp = qfopen(fn + ".partial", "w");
+  Qassert(not fp.null());
+  qwrite_data(ssprintf("%ld\n", (Long)eigen_values.size()), fp);
+  for (Long i = 0; i < (Long)eigen_values.size(); ++i) {
+    qwrite_data(ssprintf("%.20lE\n", eigen_values[i]), fp);
+  }
+  qfclose(fp);
+  Qassert(qrename(fn + ".partial", fn) == 0);
 }
 
 void init_blocked_half_vector(BlockedHalfVector& bhv, const Geometry& geo_full,
@@ -1184,6 +1309,140 @@ Long load_compressed_eigen_vectors(vector<RealD>& eigen_values,
     }
   }
   return total_bytes;
+}
+
+void load_compressed_eigen_system_data(CompressedEigenSystemData& cesd,
+                                       vector<RealD>& eigen_values,
+                                       const std::string& path)
+// interface
+// collective; requires the archive node layout to match the current layout
+{
+  TIMER_VERBOSE("load_compressed_eigen_system_data");
+  if (not does_file_exist_sync_node(path + "/metadata.txt")) {
+    throw std::runtime_error(
+        "FileNotFoundError: load_compressed_eigen_system_data: '" + path +
+        "/metadata.txt' does not exist.");
+  }
+  if (not does_file_exist_sync_node(path + "/eigen-values.txt")) {
+    throw std::runtime_error(
+        "FileNotFoundError: load_compressed_eigen_system_data: '" + path +
+        "/eigen-values.txt' does not exist.");
+  }
+  const CompressedEigenSystemInfo cesi =
+      read_compressed_eigen_system_info(path);
+  if (get_size_node() != cesi.total_node) {
+    throw std::invalid_argument(
+        "ValueError: load_compressed_eigen_system_data: archive node grid " +
+        show(cesi.total_node) + " does not match current node grid " +
+        show(get_size_node()) +
+        "; use eigen_system_repartition to change the node layout.");
+  }
+  vector<RealD> vals = read_eigen_values(path);
+  if ((Long)vals.size() != cesi.neig) {
+    throw std::invalid_argument(
+        "ValueError: load_compressed_eigen_system_data: found " +
+        show((Long)vals.size()) + " eigen-values but metadata neig is " +
+        show(cesi.neig) + ".");
+  }
+  const Int idx_size = volume(cesi.total_node);
+  Long missing_node_files = 0;
+  for (Int idx = get_id_node(); idx < idx_size; idx += get_num_node()) {
+    const Int dir_idx = compute_dist_file_dir_id(idx, idx_size);
+    if (not does_file_exist(path +
+                            ssprintf("/%02d/%010d.compressed", dir_idx, idx))) {
+      missing_node_files += 1;
+    }
+  }
+  glb_sum_in_place(missing_node_files);
+  if (missing_node_files > 0) {
+    throw std::invalid_argument(
+        "ValueError: load_compressed_eigen_system_data: found " +
+        show(missing_node_files) + " missing node block file(s) under '" +
+        path + "'.");
+  }
+  CompressedEigenSystemData tmp;
+  init_compressed_eigen_system_data(tmp, cesi, get_id_node(), get_size_node());
+  std::vector<crc32_t> crcs;
+  Long load_failed = 0;
+  try {
+    crcs = load_node_data_impl(tmp, cesi, path, false);
+  } catch (const std::exception&) {
+    load_failed = 1;
+  } catch (...) {
+    load_failed = 1;
+  }
+  glb_sum_in_place(load_failed);
+  if (load_failed > 0) {
+    throw std::invalid_argument(
+        "ValueError: load_compressed_eigen_system_data: failed to load one or "
+        "more node blocks under '" +
+        path + "'.");
+  }
+  glb_sum_in_place(get_data_char(crcs));
+  if (crcs.size() != cesi.crcs.size()) {
+    throw std::invalid_argument(
+        "ValueError: load_compressed_eigen_system_data: loaded CRC vector "
+        "size does not match metadata.");
+  }
+  for (Int j = 0; j < (int)crcs.size(); ++j) {
+    if (crcs[j] != cesi.crcs[j]) {
+      throw std::invalid_argument(
+          "ValueError: load_compressed_eigen_system_data: node block CRC "
+          "mismatch at index " +
+          show(j) + " (archive=" + show_crc32(cesi.crcs[j]) +
+          ", read=" + show_crc32(crcs[j]) + ").");
+    }
+  }
+  cesd = std::move(tmp);
+  eigen_values = std::move(vals);
+}
+
+void save_compressed_eigen_system_data(const CompressedEigenSystemData& cesd,
+                                       const vector<RealD>& eigen_values,
+                                       const std::string& path)
+// interface
+// collective; per-file atomic only, not an atomic whole-directory swap
+{
+  TIMER_VERBOSE("save_compressed_eigen_system_data");
+  if (not cesd.initialized) {
+    throw std::invalid_argument(
+        "ValueError: save_compressed_eigen_system_data: object is not "
+        "initialized; load an archive first.");
+  }
+  const CompressedEigenSystemInfo& cesi = cesd.cesi;
+  const Geometry& geo = cesd.geo();
+  const Coordinate size_node = get_size_node();
+  if (size_node != cesi.total_node or geo.geon.size_node != cesi.total_node) {
+    throw std::invalid_argument(
+        "ValueError: save_compressed_eigen_system_data: object node grid " +
+        show(geo.geon.size_node) + " and archive node grid " +
+        show(cesi.total_node) + " must both match current node grid " +
+        show(size_node) + ".");
+  }
+  if (geo.geon.id_node != get_id_node()) {
+    throw std::invalid_argument(
+        "ValueError: save_compressed_eigen_system_data: object node id " +
+        show(geo.geon.id_node) + " does not match current node id " +
+        show(get_id_node()) + ".");
+  }
+  if ((Long)eigen_values.size() != cesi.neig) {
+    throw std::invalid_argument(
+        "ValueError: save_compressed_eigen_system_data: found " +
+        show((Long)eigen_values.size()) +
+        " eigen-values but metadata neig is " + show(cesi.neig) + ".");
+  }
+  qmkdir_p(path, default_dir_mode());
+  SYNC_NODE();
+  CompressedEigenSystemInfo cesi_new = cesi;
+  cesi_new.crcs.assign(volume(cesi.total_node), 0);
+  const Int id_node = geo.geon.id_node;
+  cesi_new.crcs[id_node] = save_node_data(cesd, cesi_new, path);
+  glb_sum_in_place(get_data_char(cesi_new.crcs));
+  if (get_id_node() == 0) {
+    write_eigen_values(eigen_values, path);
+    write_compressed_eigen_system_info(cesi_new, path);
+  }
+  SYNC_NODE();
 }
 
 crc32_t save_half_vectors(const std::vector<HalfVector>& hvs,

@@ -150,15 +150,28 @@ and `to_lat_data`/`from_lat_data`.
 Field I/O is template-free and available on the generic classes:
 
 ```python
-f.save(path, precision=None, endian="auto", new_size_node=None)
-f.load(path, precision=None, endian="auto", new_size_node=None)
-f.save(writer, field_name="field", skip_if_exists=False)   # archive target
-f.load(reader, field_name="field")                         # archive source
+f.save(target, field_name=None, *, precision=None, endian="auto",
+       new_size_node=None, skip_if_exists=False)
+f.load(source, field_name=None, *, precision=None, endian="auto",
+       new_size_node=None)
 ```
 
-`ShuffledFieldsWriter`/`ShuffledFieldsReader` are the archive interfaces. The
-`Char` data type uses the additive `.latc` extension in the `.lat` family;
-`LatData` and field I/O preserve the `DataType` and byte representation.
+`ShuffledFieldsWriter`/`ShuffledFieldsReader` are the archive interfaces.
+`precision` and `endian` are validated by the generic field I/O layer.
+`Field.save(..., new_size_node=...)` writes a distributed field directory. A
+local selected-field file stores only the selected payload and not the
+selection, so it must be loaded into a `SelectedField` with an initialized
+matching `FieldSelection`. Field formats store no dtype tag: the loaded object
+supplies the `DataType`. For the on-disk rules see the
+[qlat formats](formats.md) summary and the
+[field-local](formats/field-local.md),
+[field-distributed](formats/field-distributed.md),
+[field-archive](formats/field-archive.md), and
+[selected-field](formats/selected-field.md) detail pages. `LatData` uses the
+separate `.lat`/`.latc` family
+([`lat.md`](../qlat-utils/formats/lat.md)); see
+[`../qlat-utils/qlat_lat_data.md`](../qlat-utils/qlat_lat_data.md) for its
+host-only `Cpu` storage and seven scalar dtypes.
 No `.pyx.in`/`.pxd.in` or Tempita templates remain in the I/O implementation.
 
 ---

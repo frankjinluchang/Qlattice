@@ -144,8 +144,15 @@ preflights reject only the release of the last reference to a viewed slot).
 - `save(path, is_sync_node=True)` / `load(path, is_sync_node=True)` write and
   read the selected-points payload at a path and preserve an existing
   selection when the loaded point count matches.
-- `to_lat_data` values follow the `DataType` metadata, including the base
-  `Char` `.latc` extension where a file path is chosen by the caller.
+- `to_lat_data` values follow the `DataType` metadata; the `.lat`/`.latc`
+  storage and extension rules are in
+  [`../qlat-utils/formats/lat.md`](../qlat-utils/formats/lat.md).
+
+The on-disk `SelectedPoints` representation is specified in
+[selected-points](formats/selected-points.md), and the selection
+representation in [points-selection](formats/points-selection.md); see the
+[qlat formats](formats.md) summary for the overview. Both use the `LatData`
+`.lat`/`.latc` serialization ([`lat.md`](../qlat-utils/formats/lat.md)).
 
 `PointsSelection` separately provides `to_lat_data`/`from_lat_data`,
 `save_str`/`load_str`, and `save`/`load` for the selection itself.

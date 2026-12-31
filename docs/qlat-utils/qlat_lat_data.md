@@ -107,7 +107,7 @@ table are the `to_numpy()`/`from_numpy()` and NumPy-interface vocabulary (for
 example `np.asarray(ld).dtype` and NumPy dtype arguments), not additional
 `dtype=` spellings, pickle strings, CLI labels or C++ diagnostics. The old
 natural alias strings are removed. complex integers are **not** a dtype
-(`DataType.Long`/`DataType.Int` are always real); `bool`, `float16`/`bfloat16`, unsigned integers, `object`,
+(`DataType.Long`/`DataType.Int`/`DataType.Char` are always real); `bool`, `float16`/`bfloat16`, unsigned integers, `object`,
 structured types and `longdouble`/`complex256` are not LatData storage
 dtypes.
 
@@ -1066,7 +1066,8 @@ exceptions) are recorded in `AGENTS.md`; the API migration mapping is in the
 `dtype=` accepts:
 
 - a `DataType` singleton: `DataType.ComplexD`, `DataType.RealD`,
-  `DataType.ComplexF`, `DataType.RealF`, `DataType.Long` or `DataType.Int`;
+  `DataType.ComplexF`, `DataType.RealF`, `DataType.Long`, `DataType.Int` or
+  `DataType.Char`;
 - where the argument is optional, `None` — the existing default/adopt or
   convert semantics in the placement table below are unchanged.
 
@@ -1613,66 +1614,16 @@ does not reset the object. The `.lat` format is the sole file format; there is
 no new/versioned `.lat` variant or fallback format.
 
 The file extension is conventional only. The **element-kind header line inside
-the file is authoritative**:
+the file is authoritative**; it identifies one of the five element-kind headers
+and seven storage dtypes including `Char` (`.latc`). The format is specified in
+[LatData `.lat` format](formats/lat.md).
 
-| Element-kind header line | Conventional suffix | File element kind | `DataType` without trailing `re-im` | `DataType` with trailing `re-im` |
-|---|---|---|---|---|
-| `#!/usr/bin/env lat-io-glimpse` | `.lat` | `RealD` | `DataType.RealD` | `DataType.ComplexD` |
-| `#!/usr/bin/env lat-io-real-f-glimpse` | `.latf` | `RealF` | `DataType.RealF` | `DataType.ComplexF` |
-| `#!/usr/bin/env lat-io-int-glimpse` | `.lati` | `Int` | `DataType.Int` | **invalid** (no complex int) |
-| `#!/usr/bin/env lat-io-long-glimpse` | `.latl` | `Long` | `DataType.Long` | **invalid** (no complex int) |
-
-Complexness is encoded only by a **trailing** metadata dimension named
-`re-im`, size 2, labels exactly `["re", "im"]`; its presence selects the
-complex dtype of that element family. A trailing dim named `re-im` with other
-size/labels, or a complex `Long`/`Int` file, is rejected with `ValueError`. A
-non-trailing public `re-im` dim in an old file is read as an ordinary
-dimension.
-
-### Byte layout
-
-The format is the old unversioned qlat format: no magic, no version, no dtype
-field, no payload-length field, and no trailer CRC.
-
-```text
-<element-kind header line>
-data_size
-<decimal payload bytes>
-<old metadata: show(info)>
-crc32: <8 uppercase hex digits>
-END_HEADER
-<payload: data_size bytes, little-endian, row-major>
-```
-
-The metadata text is `ndim: <N>` followed by one line per stored
-dimension, `"<name>"[<size>]: "<label0>" "<label1>" ...` (labels optional),
-where `N` includes the trailing `re-im` dimension for complex dtypes. `crc32`
-is CRC-32/ISO-HDLC (zlib) of the payload bytes exactly as stored (little-endian);
-for an empty payload it is `00000000`. The payload is contiguous C-order in
-little-endian form (interleaved re/im for complex, two's complement for
-integers), with no padding. A reader consumes exactly `data_size` payload
-bytes and ignores bytes after the declared payload; that behaviour is preserved,
-while truncation and CRC/data-size mismatches raise `ValueError`.
-
-Shape and dtype cases (all `.lat`-writable and `.lat`-readable):
-
-- **scalar** `()`: real/int metadata has `ndim: 0` and `data_size =
-  sizeof(T)`; a complex scalar has `ndim: 1` with the trailing `re-im` dim and
-  `data_size = 2 * sizeof(T)`;
-- **empty** shape (zero-size dim, e.g. `(0,)` or `(2, 0)`): `data_size = 0`,
-  CRC `00000000`, metadata still carries names/labels/sizes;
-- **regular** shape: `data_size = product(shape) * element bytes`.
-
-### Load validation and errors
-
-Malformed/0-byte/headerless files, unknown headers, truncation, bad
-`data_size`/`ndim`/dim lines/`crc32`/`END_HEADER`, non-UTF-8 metadata or
-violated limits, `data_size` mismatch, a complex `Long`/`Int` header, and CRC
-mismatch all raise `ValueError`. A missing or unreadable file raises
-`FileNotFoundError`/`OSError` (a path that is a directory raises `ValueError`).
-Errors from the node-0 reader in a collective `load`/`load_lat_data` are
-propagated to every rank by the MPI status protocol (see
-[MPI Operations](#mpi-operations)); no rank hangs and no rank returns a
+The load/save API above raises `ValueError` for malformed content (including
+bad headers, limits, `data_size`/CRC mismatches and invalid complex kinds), and
+`FileNotFoundError`/`OSError` for a missing or unreadable file (a directory path
+raises `ValueError`). Errors from the node-0 reader in a collective
+`load`/`load_lat_data` are propagated to every rank by the MPI status protocol
+(see [MPI Operations](#mpi-operations)); no rank hangs and no rank returns a
 partially loaded object.
 
 ---
@@ -1690,7 +1641,7 @@ state = ("v1", "ComplexD", dims, data)
 ```
 
 - `state[1]` is a `DataType` member name (`ComplexD`, `RealD`, `ComplexF`,
-  `RealF`, `Long`, or `Int`); canonical NumPy dtype strings are not accepted.
+  `RealF`, `Long`, `Int`, or `Char`); canonical NumPy dtype strings are not accepted.
 - `state[2]` is the logical dims metadata (`[name, size, labels]` entries;
   no hidden `re-im`).
 - `state[3]` is the data: an owning, explicit little-endian, C-order
@@ -2084,7 +2035,7 @@ if q.get_id_node() == 0:
     print("dtype:", ld.dtype, "numpy dtype:", arr.dtype, "shape:", arr.shape)
 ```
 
-An old `.lat`, `.latf`, `.lati` or `.latl` file is read as its header dictates
+An old `.lat`, `.latf`, `.lati`, `.latl` or `.latc` file is read as its header dictates
 and keeps its `.lat` dtype family; pass `dtype=` to convert under `same_kind`.
 
 ### MPI broadcast and global sum

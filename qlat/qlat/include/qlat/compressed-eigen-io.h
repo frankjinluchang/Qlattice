@@ -360,6 +360,16 @@ Long load_compressed_eigen_vectors(vector<RealD>& eigen_values,
                                    CompressedEigenSystemCoefs& cesc,
                                    const std::string& path);
 
+// Full archive save/load for the raw compressed-eigen data object.  Both are
+// collective and require the current machine node layout.
+void load_compressed_eigen_system_data(CompressedEigenSystemData& cesd,
+                                       vector<RealD>& eigen_values,
+                                       const std::string& path);
+
+void save_compressed_eigen_system_data(const CompressedEigenSystemData& cesd,
+                                       const vector<RealD>& eigen_values,
+                                       const std::string& path);
+
 crc32_t save_half_vectors(const std::vector<HalfVector>& hvs,
                           const std::string& fn,
                           const bool is_saving_crc = false,
