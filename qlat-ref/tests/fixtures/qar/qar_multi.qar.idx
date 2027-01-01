@@ -1,0 +1,14 @@
+#!/usr/bin/env qar-idx-glimpse
+
+QAR-FILE-IDX 0 0 4
+fn-a
+28 44 49 56 78 4 6 20
+
+QAR-FILE-IDX 1 0 4
+fn-b
+28 43 48 55 63 4 6 6
+
+QAR-FILE-IDX 1 1 7
+fn-skip
+63 79 87 97 111 7 9 12
+

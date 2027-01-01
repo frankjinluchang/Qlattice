@@ -31,6 +31,7 @@ Documentation: ``docs/qlat-ref/qlat_ref_overview.md``\\n
 
 import hashlib
 import os
+import re
 import struct
 import sys
 import time
@@ -38,6 +39,7 @@ import zlib
 
 import numpy as np
 
+from . import qar as _qar
 from .base import Coordinate, Geometry
 from .data_type import DataType, get_dtype
 from .lat_data import (
@@ -79,8 +81,6 @@ __all__ = [
 
 _NATIVE_BIG = sys.byteorder == "big"
 _RANK_PSEL_DEFAULT = 1024 * 1024 * 1024 * 1024 * 1024  # 1024**5
-_QAR_HEADER = "#!/usr/bin/env qar-glimpse\n\n".encode("ascii")
-_QAR_IDX_HEADER = "#!/usr/bin/env qar-idx-glimpse\n\n".encode("ascii")
 
 # ---------------------------------------------------------------------------
 # Small coordinate/geometry helpers
@@ -105,6 +105,92 @@ def _volume(value):
 
 def _default_psel_coordinate():
     return Coordinate([0, 0, 0, 0])
+
+def _psel_path_str(path):
+    try:
+        path_str = os.fspath(path)
+    except TypeError:
+        path_str = str(path)
+    if isinstance(path_str, bytes):
+        path_str = os.fsdecode(path_str)
+    return path_str
+
+_TXT_INT_RE = re.compile(r"[+-]?[0-9]+")
+
+def _parse_txt_int(token, context, path, *, bits):
+    text_token = token.strip()
+    if _TXT_INT_RE.fullmatch(text_token) is None:
+        raise ValueError(
+            f"PointsSelection.load: malformed .txt {context} in '{path}': {token!r}"
+        )
+    value = int(text_token, 10)
+    limit = 1 << (bits - 1)
+    if value < -limit or value >= limit:
+        raise ValueError(
+            f"PointsSelection.load: .txt {context} out of range in '{path}': {token!r}"
+        )
+    return value
+
+def _save_points_selection_txt(psel, path):
+    n_points = psel.size()
+    lines = [f"{n_points}\n"]
+    for idx in range(n_points):
+        c = psel[idx]
+        lines.append(
+            f"{idx:5d}    {int(c[0]):3d} {int(c[1]):3d} {int(c[2]):3d} {int(c[3]):3d}\n"
+        )
+    content = "".join(lines).encode("ascii")
+    partial = path + ".partial"
+    with open(partial, "wb") as f:
+        f.write(content)
+    os.replace(partial, path)
+
+def _points_selection_from_txt_file(content, path="<memory>"):
+    """Decode the legacy ASCII selection format into a Global selection."""
+    text = bytes(content).decode("utf-8")
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError(
+            f"PointsSelection.load: malformed .txt selection in '{path}':"
+            " missing count line"
+        )
+    n_points = _parse_txt_int(lines[0], "count line", path, bits=64)
+    if n_points < 0:
+        raise ValueError(
+            f"PointsSelection.load: malformed .txt count line in '{path}':"
+            f" negative point count {n_points}"
+        )
+    if n_points + 1 > len(lines):
+        raise ValueError(
+            f"PointsSelection.load: malformed .txt selection in '{path}':"
+            f" {n_points} point rows declared but only {len(lines) - 1}"
+            " available"
+        )
+    points = []
+    for idx in range(n_points):
+        fields = lines[idx + 1].split()
+        if len(fields) < 5:
+            raise ValueError(
+                f"PointsSelection.load: malformed .txt point row {idx} in"
+                f" '{path}': expected at least 5 fields"
+            )
+        row_idx = _parse_txt_int(fields[0], f"point row {idx} index", path, bits=64)
+        if row_idx != idx:
+            raise ValueError(
+                f"PointsSelection.load: malformed .txt point row {idx} in"
+                f" '{path}': row index {row_idx} does not match {idx}"
+            )
+        coord = [
+            _parse_txt_int(
+                fields[1 + mu], f"point row {idx} coordinate {mu}", path, bits=32
+            )
+            for mu in range(4)
+        ]
+        points.append(coord)
+    arr = np.asarray(points, dtype=np.int32).reshape(-1, 4)
+    other = PointsSelection(Coordinate(), arr)
+    other._points_dist_type = "g"
+    return other
 
 def _validate_endian(endian):
     if endian not in ("auto", "native", "little", "big"):
@@ -251,28 +337,22 @@ def _decode_blocks(
     *,
     stored_mult=None,
     stored_sizeof=None,
-    require_sizeof_match=False,
 ):
     """
     Decode stored payload blocks ``(n_blocks, block_bytes)`` into canonical
     field data of shape ``(n_blocks, out_mult, *elem_shape)``.\n
     ``blocks`` are in storage byte order.  For local/header-based formats
     ``stored_mult`` and ``stored_sizeof`` may be supplied; for archive formats
-    they are inferred from the block size.  Returns ``(out_arr, out_mult)``.
+    they are inferred from the block size.  For a native-precision read with a
+    different stored ``sizeof(M)`` the receiver multiplicity is derived from
+    the payload size (``stored_mult * stored_sizeof / sizeof(M)``), matching
+    qlat.  Returns ``(out_arr, out_mult)``.
     """
     blocks = np.ascontiguousarray(blocks, dtype=np.uint8)
     n_blocks = blocks.shape[0]
     block_bytes = blocks.shape[1]
     converted, word_size, _ = _precision_plan(dtype, precision)
     if precision is None:
-        if require_sizeof_match and stored_sizeof is not None:
-            if stored_sizeof != dtype.byte_size:
-                raise ValueError(
-                    "field_io: stored precision/sizeof(M)=%d does not match "
-                    "the receiver native precision (sizeof(M)=%d); pass an "
-                    "explicit precision selector or the matching field type"
-                    % (stored_sizeof, dtype.byte_size)
-                )
         if stored_mult is not None:
             expected = stored_mult * (
                 stored_sizeof if stored_sizeof is not None else dtype.byte_size
@@ -286,12 +366,10 @@ def _decode_blocks(
             raise ValueError(
                 "field_io: payload size is not divisible by the receiver element size"
             )
+        # The header describes the stored representation, not the receiver.
+        # A different stored sizeof(M) rescales multiplicity by
+        # stored_mult * stored_sizeof / sizeof(M); the division must be exact.
         out_mult = block_bytes // dtype.byte_size
-        if stored_mult is not None and out_mult != stored_mult:
-            # This only happens when stored sizeof differs and was not caught
-            # above; the raw resize convention is only allowed without a
-            # strict size check.
-            out_mult = stored_mult
         native = _from_storage_endian(blocks, word_size, stored_big)
         arr = (
             np.frombuffer(
@@ -589,7 +667,7 @@ class PointsSelection:
                     xg = fsel.coordinate_from_idx(idx)
                     pts.append([int(xg[mu]) for mu in range(4)])
             self._points = np.asarray(pts, dtype=np.int32).reshape(-1, 4)
-            self._points_dist_type = "g"
+            self._points_dist_type = "l"
             return
         if isinstance(total_site, Geometry):
             geo = total_site
@@ -706,7 +784,7 @@ class PointsSelection:
         other = PointsSelection(fsel)
         self._total_site = other._total_site
         self._points = other._points
-        self._points_dist_type = "g"
+        self._points_dist_type = "l"
         return self
 
     def size(self):
@@ -845,10 +923,11 @@ class PointsSelection:
         return self.to_lat_data().save_str()
 
     def load_str(self, content):
-        ld = _parse_lat_bytes(bytes(content), dtype=DataType.Int)
+        ld = _parse_lat_bytes(bytes(content))
         other = points_selection_from_lat_data(ld)
         self._total_site = other._total_site
         self._points = other._points.copy()
+        self._points_dist_type = other._points_dist_type
         return self
 
     def __eq__(self, other):
@@ -895,8 +974,20 @@ class PointsSelection:
         self._points_dist_type = pdt
 
     def save(self, path, is_sync_node=True):
-        """Write the LatData ``.lati`` representation to ``path``."""
-        return self.to_lat_data().save(path)
+        """Write a ``.lati`` LatData file or a legacy ``.txt`` selection."""
+        if self.points_dist_type != "g":
+            raise ValueError("PointsSelection.save: points_dist_type must be Global")
+        path_str = _psel_path_str(path)
+        if path_str.endswith(".txt"):
+            _save_points_selection_txt(self, path_str)
+            return
+        if not path_str.endswith(".lati"):
+            raise ValueError(
+                "PointsSelection.save: path must end with '.lati' or '.txt'"
+                ' (ends_with(path, ".lati") failed)'
+            )
+        self.to_lat_data().save(path_str)
+        return
 
     def to_bytes(self):
         """Return the ``.lati`` file bytes."""
@@ -904,20 +995,44 @@ class PointsSelection:
 
     def from_bytes(self, content):
         """Load the ``.lati`` bytes into ``self``."""
-        ld = _parse_lat_bytes(bytes(content), dtype=DataType.Int)
+        ld = _parse_lat_bytes(bytes(content))
         other = points_selection_from_lat_data(ld)
         self._total_site = other._total_site
         self._points = other._points.copy()
+        self._points_dist_type = other._points_dist_type
         return self
 
     def load(self, path, geo=None, *, is_sync_node=True):
-        """Load a ``.lati`` file into ``self`` and return ``self``."""
-        with open(path, "rb") as f:
+        """Load a ``.lati`` or legacy ``.txt`` file into ``self``."""
+        path_str = _psel_path_str(path)
+        if path_str.endswith(".lati"):
+            with open(path_str, "rb") as f:
+                content = f.read()
+            other = _points_selection_from_lati_file(content, geo=geo)
+            self._replace_from(other)
+            return
+        if not path_str.endswith(".txt"):
+            raise ValueError(
+                "PointsSelection.load: path must end with '.lati' or '.txt'"
+                ' (ends_with(path, ".lati") failed)'
+            )
+        with open(path_str, "rb") as f:
             content = f.read()
-        ld = _parse_lat_bytes(content, dtype=DataType.Int)
-        other = points_selection_from_lat_data(ld, geo=geo)
-        self._total_site = other._total_site
+        other = _points_selection_from_txt_file(content, path_str)
+        if geo is None:
+            raise ValueError("PointsSelection.load: geo is required for this format")
+        if not isinstance(geo, Geometry):
+            raise TypeError("PointsSelection: geo must be a Geometry")
+        if other.total_site != Coordinate():
+            raise ValueError("PointsSelection.load: expected unset total_site in file")
+        other._total_site = Coordinate(geo.total_site)
+        self._replace_from(other)
+        return
+
+    def _replace_from(self, other):
+        self._total_site = Coordinate(other._total_site)
         self._points = other._points.copy()
+        self._points_dist_type = other._points_dist_type
         return self
 
     def copy(self):
@@ -980,11 +1095,22 @@ def points_selection_from_lat_data(ld, geo=None):
         )
     arr = np.asarray(ld, dtype=np.int32)
     total_site = Coordinate([int(x) for x in arr[0]])
-    points = arr[1:].copy()
     if geo is not None:
-        # Optional geometry validity check used by the old load path.
-        pass
+        if not isinstance(geo, Geometry):
+            raise TypeError("PointsSelection: geo must be a Geometry")
+        if total_site.to_tuple() != geo.total_site.to_tuple():
+            raise ValueError("PointsSelection.load: file total_site does not match geo")
+    points = arr[1:].copy()
     return PointsSelection(total_site, points)
+
+def _points_selection_from_lati_file(content, geo=None):
+    """Decode a ``.lati`` file with the low-level loader's dtype rule."""
+    ld = _parse_lat_bytes(bytes(content))
+    if ld.dtype != DataType.Int:
+        raise RuntimeError(
+            f"load_points_selection: expected dtype 'Int', got '{ld.dtype.to_str()}'."
+        )
+    return points_selection_from_lat_data(ld, geo=geo)
 
 def get_psel_single(total_site, xg=None):
     """Return a one-point PointsSelection (global distribution type)."""
@@ -1406,17 +1532,16 @@ def is_matching_fsel(fsel1, fsel2):
     return bool(np.array_equal(fsel1.indices, fsel2.indices))
 
 def load_points_selection(path):
-    """Load a :class:`PointsSelection` from a ``.lati`` file."""
-    with open(path, "rb") as f:
-        content = f.read()
-    ld = _parse_lat_bytes(content, dtype=DataType.Int)
-    return points_selection_from_lat_data(ld)
+    """Load a :class:`PointsSelection` from a ``.lati`` or ``.txt`` file."""
+    psel = PointsSelection()
+    psel.load(path)
+    return psel
 
 def save_points_selection(psel, path):
-    """Save a :class:`PointsSelection` to a ``.lati`` file."""
+    """Save a :class:`PointsSelection` to a ``.lati`` or ``.txt`` file."""
     if not isinstance(psel, PointsSelection):
         raise TypeError("save_points_selection: expected a PointsSelection")
-    return psel.save(path)
+    psel.save(path)
 
 # ---------------------------------------------------------------------------
 # Generic Field and SelectedField
@@ -2729,7 +2854,6 @@ def _local_load_field(field, path, precision, endian):
         stored_big,
         stored_mult=stored_mult,
         stored_sizeof=stored_sizeof,
-        require_sizeof_match=True,
     )
     field._apply_loaded(total_site, out_mult, arr)
     return len(payload)
@@ -2936,7 +3060,6 @@ def _dist_load_field(field, path, precision, endian, new_size_node_arg):
         stored_big,
         stored_mult=info["stored_mult"],
         stored_sizeof=info["stored_sizeof"],
-        require_sizeof_match=True,
     )
     field._apply_loaded(total_site, out_mult, arr)
     return total_read
@@ -2972,17 +3095,25 @@ def _archive_record_bytes(
     out += data
     return bytes(out)
 
-def _parse_archive_record(raw, offset, path="<archive>"):
+def _parse_archive_record(raw, offset, path="<archive>", *, allow_truncated=False):
     n = len(raw)
     if offset + 4 > n:
+        if allow_truncated:
+            return None, n
         raise ValueError(f"field_io: truncated archive record in '{path}'")
     (tag_len,) = struct.unpack_from("<i", raw, offset)
-    if tag_len < 1 or offset + 4 + tag_len + 48 > n:
+    if tag_len < 1 or tag_len > n:
         raise ValueError(f"field_io: malformed archive tag in '{path}'")
-    name = raw[offset + 4 : offset + 4 + tag_len - 1].decode("utf-8")
-    if raw[offset + 4 + tag_len - 1] != 0:
+    name_end = offset + 4 + tag_len
+    header_end = name_end + 48
+    if header_end > n:
+        if allow_truncated:
+            return None, n
+        raise ValueError(f"field_io: truncated archive record in '{path}'")
+    name = raw[offset + 4 : name_end - 1].decode("utf-8")
+    if raw[name_end - 1] != 0:
         raise ValueError("field_io: archive field name is not NUL terminated")
-    pos = offset + 4 + tag_len
+    pos = name_end
     (crc,) = struct.unpack_from("<I", raw, pos)
     (nd,) = struct.unpack_from("<i", raw, pos + 4)
     if nd != 4:
@@ -2990,16 +3121,26 @@ def _parse_archive_record(raw, offset, path="<archive>"):
     gd = struct.unpack_from("<4i", raw, pos + 8)
     procs = struct.unpack_from("<4i", raw, pos + 24)
     (data_len,) = struct.unpack_from("<q", raw, pos + 40)
+    if data_len <= 0:
+        raise ValueError(
+            f"field_io: invalid archive data length {data_len} in '{path}'"
+        )
     data_start = pos + 48
     data_end = data_start + data_len
+    truncated = data_end > n
     if data_end > n:
-        raise ValueError(f"field_io: truncated archive data in '{path}'")
-    data = raw[data_start:data_end]
-    calc_crc = zlib.crc32(data) & 0xFFFFFFFF
-    if calc_crc != crc:
-        raise ValueError(
-            f"field_io: archive CRC mismatch for field '{name}' in '{path}'"
-        )
+        if not allow_truncated:
+            raise ValueError(f"field_io: truncated archive data in '{path}'")
+        data = raw[data_start:n]
+        raw_record = raw[offset:n]
+    else:
+        data = raw[data_start:data_end]
+        raw_record = raw[offset:data_end]
+        calc_crc = zlib.crc32(data) & 0xFFFFFFFF
+        if calc_crc != crc:
+            raise ValueError(
+                f"field_io: archive CRC mismatch for field '{name}' in '{path}'"
+            )
     sparse = gd[0] < 0
     total_site = ((abs(gd[0]) if sparse else gd[0]), gd[1], gd[2], gd[3])
     return {
@@ -3012,119 +3153,9 @@ def _parse_archive_record(raw, offset, path="<archive>"):
         "offset_start": offset,
         "offset_stop": data_end,
         "data_len": data_len,
-    }, data_end
-
-def _make_qar(segments):
-    """Build a QAR file and segment infos from ``(fn, info, payload)`` items."""
-    out = bytearray(_QAR_HEADER)
-    infos = []
-    for fn, info, payload in segments:
-        fn_b = fn.encode("utf-8")
-        info_b = info.encode("utf-8")
-        offset = len(out)
-        header = f"QAR-FILE {len(fn_b)} {len(info_b)} {len(payload)}"
-        header_line = header + "\n"
-        offset_fn = offset + len(header_line)
-        offset_info = offset_fn + len(fn_b) + 1
-        offset_data = offset_info + len(info_b) + 1
-        offset_end = offset_data + len(payload) + 2
-        out += header_line.encode("ascii")
-        out += fn_b + b"\n"
-        out += info_b + b"\n"
-        out += payload
-        out += b"\n\n"
-        infos.append(
-            {
-                "fn": fn,
-                "fn_len": len(fn_b),
-                "info_len": len(info_b),
-                "data_len": len(payload),
-                "offset": offset,
-                "offset_fn": offset_fn,
-                "offset_info": offset_info,
-                "offset_data": offset_data,
-                "offset_end": offset_end,
-            }
-        )
-    return bytes(out), infos
-
-def _make_qar_index(qar_bytes):
-    return _make_qar_index_from_infos(_parse_qar(qar_bytes))
-
-def _make_qar_index_from_infos(segments):
-    lines = [_QAR_IDX_HEADER.decode("ascii")]
-    for j, seg in enumerate(segments):
-        lines.append(f"QAR-FILE-IDX 0 {j} {seg['fn_len']}\n")
-        lines.append(seg["fn"] + "\n")
-        lines.append(
-            f"{seg['offset']} {seg['offset_fn']} {seg['offset_info']} "
-            f"{seg['offset_data']} {seg['offset_end']} {seg['fn_len']} "
-            f"{seg['info_len']} {seg['data_len']}\n"
-        )
-        lines.append("\n")
-    return "".join(lines).encode("utf-8")
-
-def _parse_qar(raw):
-    if not raw.startswith(_QAR_HEADER):
-        raise ValueError("field_io: not a QAR file")
-    off = len(_QAR_HEADER)
-    segments = []
-    while off < len(raw):
-        # Find the end-of-line of the segment header.
-        nl = raw.find(b"\n", off)
-        if nl < 0:
-            raise ValueError("field_io: truncated QAR segment header")
-        header = raw[off:nl].decode("ascii")
-        if not header.startswith("QAR-FILE "):
-            raise ValueError("field_io: malformed QAR segment header")
-        try:
-            fn_len, info_len, data_len = (
-                int(x) for x in header[len("QAR-FILE ") :].split()
-            )
-        except ValueError:
-            raise ValueError("field_io: malformed QAR segment header") from None
-        offset = off
-        offset_fn = nl + 1
-        fn_start = offset_fn
-        fn_end = fn_start + fn_len
-        if fn_end + 2 > len(raw):
-            raise ValueError("field_io: truncated QAR segment")
-        fn = raw[fn_start:fn_end].decode("utf-8")
-        if raw[fn_end : fn_end + 1] != b"\n":
-            raise ValueError("field_io: malformed QAR file name")
-        offset_info = fn_end + 1
-        info_start = offset_info
-        info_end = info_start + info_len
-        if info_end + 1 > len(raw):
-            raise ValueError("field_io: truncated QAR segment info")
-        info = raw[info_start:info_end].decode("utf-8")
-        if raw[info_end : info_end + 1] != b"\n":
-            raise ValueError("field_io: malformed QAR segment info")
-        offset_data = info_end + 1
-        data_end = offset_data + data_len
-        if data_end + 2 > len(raw):
-            raise ValueError("field_io: truncated QAR segment data")
-        payload = raw[offset_data:data_end]
-        if raw[data_end : data_end + 2] != b"\n\n":
-            raise ValueError("field_io: missing QAR segment separator")
-        offset_end = data_end + 2
-        segments.append(
-            {
-                "fn": fn,
-                "fn_len": fn_len,
-                "info": info,
-                "info_len": info_len,
-                "data_len": data_len,
-                "payload": payload,
-                "offset": offset,
-                "offset_fn": offset_fn,
-                "offset_info": offset_info,
-                "offset_data": offset_data,
-                "offset_end": offset_end,
-            }
-        )
-        off = offset_end
-    return segments
+        "truncated": truncated,
+        "raw": raw_record,
+    }, (n if truncated else data_end)
 
 def _field_index_text(name, sparse, starts, stops):
     return (
@@ -3183,6 +3214,10 @@ class ShuffledFieldsWriter:
     def __init__(self, path, new_size_node=None, is_append=False):
         self.path = os.fspath(path)
         self._closed = False
+        if not is_append and os.path.exists(self.path):
+            raise RuntimeError(
+                f"ShuffledFieldsWriter: cannot open for write '{self.path}' exists"
+            )
         self._new_size_node = (
             Coordinate([1, 1, 1, 1]) if new_size_node is None else _coord(new_size_node)
         )
@@ -3198,6 +3233,10 @@ class ShuffledFieldsWriter:
         self._new_size_node = Coordinate(reader.new_size_node)
         for name in reader.list():
             recs = reader._entries[name]
+            # A tail record whose payload is incomplete is dropped on append;
+            # the new record then extends the last complete prefix.
+            if any(rec.get("truncated") for rec in recs):
+                continue
             per_node = [r["raw"] for r in recs]
             first = recs[0]
             self._records.append(
@@ -3277,13 +3316,13 @@ class ShuffledFieldsWriter:
                 f.write(node_buffers[id_node])
         if write_index:
             segments = [
-                (str(i), "", text.encode("utf-8"))
+                _qar.QarSegment(str(i), "", text.encode("utf-8"))
                 for i, text in enumerate(index_payloads)
             ]
-            qar_bytes, infos = _make_qar(segments)
+            qar_bytes = _qar.build_qar(segments)
             with open(os.path.join(path, "index.qar"), "wb") as f:
                 f.write(qar_bytes)
-            idx_bytes = _make_qar_index_from_infos(infos)
+            idx_bytes = _qar.build_qar_index(qar_bytes)
             with open(os.path.join(path, "index.qar.idx"), "wb") as f:
                 f.write(idx_bytes)
 
@@ -3362,40 +3401,48 @@ class ShuffledFieldsReader:
             records = []
             off = 0
             while off < len(raw):
-                rec, new_off = _parse_archive_record(raw, off, fn)
-                rec["raw"] = raw[rec["offset_start"] : rec["offset_stop"]]
+                rec, new_off = _parse_archive_record(raw, off, fn, allow_truncated=True)
+                if rec is None:
+                    break
                 records.append(rec)
                 off = new_off
             node_records.append(records)
         # Order from index.qar if available, else first-seen order across nodes.
-        order = []
+        # Index entries absent from the record scan are skipped; records that
+        # were appended without being in index.qar are added after the indexed
+        # names, matching qlat's populate/read-through list behavior.
+        index_order = []
         index_qar = os.path.join(self.path, "index.qar")
         if os.path.isfile(index_qar):
             try:
                 with open(index_qar, "rb") as f:
                     qar_raw = f.read()
-                for seg in _parse_qar(qar_raw):
-                    text = seg["payload"].decode("utf-8")
+                for seg in _qar.parse_qar_bytes(qar_raw):
+                    text = seg.payload.decode("utf-8")
                     name, _sparse, _starts, _stops = _parse_field_index_text(text)
-                    if name not in order:
-                        order.append(name)
+                    if name not in index_order:
+                        index_order.append(name)
             except Exception:
-                order = []
-        if not order:
-            seen = set()
-            for recs in node_records:
-                for rec in recs:
-                    if rec["name"] not in seen:
-                        seen.add(rec["name"])
-                        order.append(rec["name"])
+                index_order = []
+        scan_order = []
+        seen = set()
+        for recs in node_records:
+            for rec in recs:
+                if rec["name"] not in seen:
+                    seen.add(rec["name"])
+                    scan_order.append(rec["name"])
+        order = [name for name in index_order if name in seen]
+        for name in scan_order:
+            if name not in order:
+                order.append(name)
         for name in order:
             per_node = []
             for id_node in range(num_node):
                 matches = [r for r in node_records[id_node] if r["name"] == name]
                 if not matches:
                     raise ValueError(
-                        f"field_io: archive field '{name}' missing from node "
-                        f"{id_node} file"
+                        f"field_io: archive field '{name}' has no record on "
+                        f"node {id_node} in '{self.path}'"
                     )
                 per_node.append(matches[0])
             self._entries[name] = per_node
@@ -3418,7 +3465,9 @@ class ShuffledFieldsReader:
             seen = set()
             off = 0
             while off < len(raw):
-                rec, off = _parse_archive_record(raw, off, fn)
+                rec, off = _parse_archive_record(raw, off, fn, allow_truncated=True)
+                if rec is None:
+                    break
                 if rec["name"] in seen:
                     return True
                 seen.add(rec["name"])
@@ -3571,12 +3620,12 @@ def _archive_load_field(field, reader, name, precision, endian):
     if not reader.has(name):
         raise ValueError(f"Field.load: archive has no field named '{name}'")
     records = reader.entry(name)
-    sparse = bool(records[0]["sparse"])
-    if sparse:
-        raise ValueError(
-            f"Field.load: archive field '{name}' is sparse (SelectedField); "
-            "use a SelectedField receiver"
-        )
+    for rec in records:
+        if rec.get("truncated"):
+            raise ValueError(
+                f"field_io: truncated archive data for field '{name}' in "
+                f"'{reader.path}'"
+            )
     total_site = records[0]["total_site"]
     new_size_node = reader.new_size_node.to_tuple()
     num_node = reader.num_node
@@ -3588,6 +3637,7 @@ def _archive_load_field(field, reader, name, precision, endian):
             raise ValueError("Field.load: invalid archive total_site/new_size_node")
     node_local_volume = _product(node_site)
     block_bytes = None
+    record_info = []
     for rec in records:
         if rec["total_site"] != total_site:
             raise ValueError("Field.load: inconsistent archive total_site across nodes")
@@ -3595,23 +3645,67 @@ def _archive_load_field(field, reader, name, precision, endian):
             raise ValueError(
                 "Field.load: archive record size_node does not match archive geon-info"
             )
-        if len(rec["data"]) % node_local_volume != 0:
-            raise ValueError(
-                "Field.load: archive node data size is not divisible by local volume"
-            )
-        bb = len(rec["data"]) // node_local_volume
+        data = rec["data"]
+        if rec["sparse"]:
+            bitset_len = 1 + (node_local_volume - 1) // 8
+            if len(data) < bitset_len:
+                raise ValueError(
+                    "Field.load: archive sparse record bitset is truncated"
+                )
+            local_indices = _bitset_indices(data[:bitset_len], node_local_volume)
+            payload = data[bitset_len:]
+            nsel = len(local_indices)
+            if nsel == 0:
+                if payload:
+                    raise ValueError(
+                        "Field.load: archive sparse record has nonzero data "
+                        "for an empty selection"
+                    )
+                bb = None
+            else:
+                if len(payload) % nsel != 0:
+                    raise ValueError(
+                        "Field.load: archive sparse record data size is not "
+                        "divisible by the selected count"
+                    )
+                bb = len(payload) // nsel
+            record_info.append((local_indices, payload))
+        else:
+            if len(data) % node_local_volume != 0:
+                raise ValueError(
+                    "Field.load: archive node data size is not divisible by "
+                    "local volume"
+                )
+            bb = len(data) // node_local_volume
+            record_info.append(None)
         if block_bytes is None:
-            block_bytes = bb
-        elif bb != block_bytes:
+            if bb is not None:
+                block_bytes = bb
+        elif bb is not None and bb != block_bytes:
             raise ValueError("Field.load: inconsistent archive node block sizes")
     if block_bytes is None:
-        block_bytes = 0
-    node_blocks = []
-    for rec in records:
-        data = rec["data"]
-        node_blocks.append(
-            np.frombuffer(data, dtype=np.uint8).reshape(node_local_volume, block_bytes)
+        raise ValueError(
+            "Field.load: archive sparse field record has no selected points; "
+            "cannot determine multiplicity"
         )
+    node_blocks = []
+    for rec, sparse_info in zip(records, record_info):
+        data = rec["data"]
+        if sparse_info is None:
+            node_blocks.append(
+                np.frombuffer(data, dtype=np.uint8).reshape(
+                    node_local_volume, block_bytes
+                )
+            )
+            continue
+        local_indices, payload = sparse_info
+        node = np.zeros((node_local_volume, block_bytes), dtype=np.uint8)
+        if local_indices:
+            selected = np.frombuffer(payload, dtype=np.uint8).reshape(
+                len(local_indices), block_bytes
+            )
+            node[np.asarray(local_indices, dtype=np.int64)] = selected
+        node_blocks.append(node)
     blocks = _join_blocks_from_new_node(node_blocks, total_site, new_size_node)
     stored_big = _stored_big_for(endian, is_archive=True)
     arr, out_mult = _decode_blocks(
@@ -3621,7 +3715,6 @@ def _archive_load_field(field, reader, name, precision, endian):
         stored_big,
         stored_mult=None,
         stored_sizeof=None,
-        require_sizeof_match=False,
     )
     if field.initialized and field._multiplicity > 0:
         if out_mult != field._multiplicity:
@@ -3696,6 +3789,12 @@ def _archive_load_selected(sf, reader, name, precision, endian):
     if not reader.has(name):
         raise ValueError(f"SelectedField.load: archive has no field named '{name}'")
     records = reader.entry(name)
+    for rec in records:
+        if rec.get("truncated"):
+            raise ValueError(
+                f"field_io: truncated archive data for field '{name}' in "
+                f"'{reader.path}'"
+            )
     if not records[0]["sparse"]:
         raise ValueError(
             f"SelectedField.load: archive field '{name}' is dense; use a Field receiver"
@@ -3799,7 +3898,6 @@ def _archive_load_selected(sf, reader, name, precision, endian):
             stored_big,
             stored_mult=None,
             stored_sizeof=None,
-            require_sizeof_match=False,
         )
         if sf._fsel is not None and sf._fsel.initialized and sf._multiplicity > 0:
             if out_mult != sf._multiplicity:
@@ -4228,12 +4326,9 @@ def _local_load_selected(sf, path, precision, endian):
         stored_big,
         stored_mult=stored_mult,
         stored_sizeof=stored_sizeof,
-        require_sizeof_match=True,
     )
-    if sf._multiplicity > 0 and out_mult != sf._multiplicity:
-        raise ValueError(
-            "SelectedField.load: multiplicity does not match receiver multiplicity"
-        )
+    # As in qlat, the receiver multiplicity is replaced by the multiplicity
+    # derived from the stored payload.
     sf._multiplicity = out_mult
     sf._arr = np.ascontiguousarray(arr)
     return len(payload)
@@ -4303,7 +4398,7 @@ class SelectedPoints:
         self._dtype = get_dtype(dtype)
         self._psel = psel
         self._multiplicity = int(multiplicity)
-        self._points_dist_type = psel.points_dist_type if psel is not None else "Local"
+        self._points_dist_type = psel.points_dist_type if psel is not None else "g"
         n_points = psel.size() if psel is not None else 0
         self._arr = np.zeros(
             (n_points, max(self._multiplicity, 0)) + self._dtype.element_shape,
@@ -4359,7 +4454,7 @@ class SelectedPoints:
 
     @property
     def points_dist_type(self):
-        return getattr(self, "_points_dist_type", "Local")
+        return getattr(self, "_points_dist_type", "g")
 
     @points_dist_type.setter
     def points_dist_type(self, value):
@@ -4521,6 +4616,15 @@ class SelectedPoints:
 
     def to_lat_data(self):
         """Return the LatData representation (dims ``idx``, ``m``, ``v``)."""
+        if not self._is_initialized():
+            raise ValueError(
+                "SelectedPoints.to_lat_data: SelectedPoints is not initialized"
+            )
+        if self.points_dist_type != "g":
+            raise ValueError(
+                "SelectedPoints.to_lat_data: SelectedPoints points_dist_type "
+                "must be Global"
+            )
         lat_dtype, m_dim, v_dim = _sp_lat_mapping(self._dtype, self._multiplicity)
         n_points = self._psel.size() if self._psel is not None else self._arr.shape[0]
         if n_points != self._arr.shape[0]:
@@ -4583,13 +4687,18 @@ class SelectedPoints:
                 raise ValueError(
                     "SelectedPoints.from_lat_data: cannot infer multiplicity"
                 )
-        if self._psel is not None and self._psel.size() != n_points:
+        has_selection = self._psel is not None and self._psel.size() > 0
+        if has_selection and self._psel.size() != n_points:
             raise ValueError(
                 "SelectedPoints.from_lat_data: point count does not match selection"
             )
         arr = np.asarray(ld).reshape((n_points, mult) + self._dtype.element_shape)
         self._multiplicity = int(mult)
         self._arr = np.ascontiguousarray(arr.astype(self._dtype.to_numpy(), copy=False))
+        if not has_selection:
+            # The file stores no selection, so a load without a preserved
+            # non-empty selection starts with the Global distribution type.
+            self._points_dist_type = "g"
         return self
 
     def to_bytes(self, is_sync_node=True):
@@ -4615,14 +4724,12 @@ class SelectedPoints:
         content = self.to_bytes()
         with open(path, "wb") as f:
             f.write(content)
-        return len(content)
 
     def load(self, path, is_sync_node=True):
         """Load the LatData selected-points file from ``path``."""
         with open(path, "rb") as f:
             content = f.read()
         self.from_bytes(content)
-        return len(content)
 
     def __repr__(self):
         return (
@@ -5267,26 +5374,65 @@ def _parse_cps_gauge_transform_header(raw, path="<memory>"):
         if " = " in line:
             key, value = line.split(" = ", 1)
             info[key.strip()] = value.strip()
-    try:
-        total_site = tuple(int(info[f"DIMENSION_{i + 1}"]) for i in range(4))
-        data_per_site = int(info["DATA_PER_SITE"])
-        simple_checksum = int(info["CHECKSUM"], 16)
-    except (KeyError, ValueError):
-        raise ValueError(
-            f"field_io: malformed CPS gauge-transform header in '{path}'"
-        ) from None
+    dims = []
+    for i in range(4):
+        key = f"DIMENSION_{i + 1}"
+        if key not in info:
+            raise ValueError(
+                f"field_io: malformed CPS gauge-transform header in '{path}':"
+                f" missing {key}"
+            )
+        dims.append(_parse_header_int(info[key], key, path))
+    total_site = tuple(dims)
+    if "DATA_PER_SITE" not in info:
+        raise ValueError("field_io: CPS gauge-transform DATA_PER_SITE must be 18")
+    data_per_site = _parse_header_int(info["DATA_PER_SITE"], "DATA_PER_SITE", path)
     if data_per_site != 18:
         raise ValueError("field_io: CPS gauge-transform DATA_PER_SITE must be 18")
+    if "CHECKSUM" not in info:
+        raise ValueError(
+            f"field_io: malformed CPS gauge-transform header in '{path}':"
+            " missing CHECKSUM"
+        )
+    simple_checksum = _parse_crc32_token(
+        info["CHECKSUM"], "CPS gauge-transform CHECKSUM", path
+    )
+    floating_point = info.get("FLOATING_POINT")
+    if floating_point not in ("IEEE64BIG", "IEEE64LITTLE"):
+        raise ValueError(
+            "field_io: CPS gauge-transform FLOATING_POINT must be "
+            f"'IEEE64BIG' or 'IEEE64LITTLE', got {floating_point!r}"
+        )
     return {
         "total_site": total_site,
         "data_per_site": data_per_site,
         "simple_checksum": simple_checksum,
         "hdr_version": info.get("HDR_VERSION", "1.0"),
         "storage_format": info.get("STORAGE_FORMAT", "1.0"),
-        "floating_point": info.get("FLOATING_POINT", "IEEE64BIG"),
+        "floating_point": floating_point,
         "gf_type": info.get("GF_TYPE", "COULOMB_T"),
-        "gf_accuracy": info.get("GF_ACCURACY", "1e-14"),
+        "gf_accuracy": info.get("GF_ACCURACY", info.get("GF_ACCRUACY", "1e-14")),
     }, end + len(end_marker)
+
+def _parse_header_int(token, key, path):
+    text_token = token.strip()
+    if not text_token or _TXT_INT_RE.fullmatch(text_token) is None:
+        raise ValueError(f"field_io: malformed {key} in header '{path}': {token!r}")
+    return int(text_token, 10)
+
+def _parse_crc32_token(token, key, path):
+    text_token = token.strip()
+    if re.fullmatch(r"[0-9A-Fa-f]{8}", text_token) is None:
+        raise ValueError(f"field_io: malformed {key} token in '{path}': {token!r}")
+    return int(text_token, 16)
+
+def _clear_gauge_transform(gt):
+    if hasattr(gt, "_reinit_from_geo"):
+        gt._reinit_from_geo(None, 1)
+    try:
+        delattr(gt, "_cps_transform_meta")
+    except AttributeError:
+        pass
 
 def _simple_checksum_native(arr):
     flat = np.ascontiguousarray(arr).reshape(-1)
@@ -5310,7 +5456,6 @@ def save_cps_gauge_transform(gt, path):
     n_sites = _product(total_site)
     if arr.shape[0] != n_sites:
         raise ValueError("field_io: CPS gauge transform size mismatch")
-    meta = getattr(gt, "_cps_transform_meta", None)
     info = {
         "hdr_version": "1.0",
         "storage_format": "1.0",
@@ -5320,15 +5465,9 @@ def save_cps_gauge_transform(gt, path):
         "gf_type": "COULOMB_T",
         "gf_accuracy": "1e-14",
     }
-    if meta is not None:
-        info.update(meta)
-        info["total_site"] = total_site
     info["simple_checksum"] = _simple_checksum_native(arr)
     header = _cps_gauge_transform_header(info)
-    stored_big = info.get("floating_point", "IEEE64BIG") == "IEEE64BIG"
-    data = np.ascontiguousarray(arr).astype(
-        np.dtype(">c16") if stored_big else np.dtype("<c16")
-    )
+    data = np.ascontiguousarray(arr).astype(np.dtype(">c16"))
     payload = data.tobytes()
     parent = os.path.dirname(os.path.abspath(path))
     if parent and not os.path.isdir(parent):
@@ -5343,31 +5482,33 @@ def save_cps_gauge_transform(gt, path):
 def load_cps_gauge_transform(gt, path):
     """Load a CPS gauge-transform file into a ColorMatrix multiplicity-1 object."""
     path = os.fspath(path)
+    if not os.path.exists(path):
+        _clear_gauge_transform(gt)
+        return 0
     if not os.path.isfile(path):
-        raise FileNotFoundError(
-            f"field_io: CPS gauge-transform file not found: '{path}'"
+        raise ValueError(
+            f"field_io: CPS gauge-transform path is not a regular file: '{path}'"
         )
     with open(path, "rb") as f:
         raw = f.read()
     info, offset = _parse_cps_gauge_transform_header(raw, path)
     total_site = info["total_site"]
     n_sites = _product(total_site)
-    payload = raw[offset:]
     expected = n_sites * 9 * 16
-    if len(payload) != expected:
+    if len(raw) < expected:
+        _clear_gauge_transform(gt)
+        return 0
+    payload = raw[offset:]
+    if len(payload) < expected:
         raise ValueError(
-            f"field_io: CPS gauge-transform payload size {len(payload)} does "
-            f"not match expected {expected}"
+            f"field_io: CPS gauge-transform payload has {len(payload)} bytes,"
+            f" expected {expected}"
         )
+    payload = payload[:expected]
     if info["floating_point"] == "IEEE64BIG":
         arr = np.frombuffer(payload, dtype=np.dtype(">c16")).astype(np.complex128)
     elif info["floating_point"] == "IEEE64LITTLE":
         arr = np.frombuffer(payload, dtype=np.dtype("<c16")).astype(np.complex128)
-    else:
-        raise ValueError(
-            "field_io: unsupported CPS gauge-transform FLOATING_POINT "
-            f"'{info['floating_point']}'"
-        )
     arr = arr.reshape(n_sites, 1, 3, 3)
     calc = _simple_checksum_native(arr)
     if calc != info["simple_checksum"]:

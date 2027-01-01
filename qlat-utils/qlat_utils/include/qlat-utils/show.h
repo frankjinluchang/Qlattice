@@ -21,12 +21,14 @@
 #undef NDEBUG
 
 #include <cassert>
+#include <cctype>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -133,8 +135,37 @@ inline RealD read_double(const std::string& str)
 
 inline uint32_t read_crc32(const std::string& s)
 {
-  uint32_t crc32;
-  std::sscanf(s.c_str(), "%X", &crc32);
+  // A qlat CRC32 token is exactly eight hexadecimal digits (`%08X`), with
+  // optional surrounding whitespace (the header line ending / extra spaces).
+  size_t start = 0;
+  size_t stop = s.size();
+  while (start < stop and std::isspace(static_cast<unsigned char>(s[start]))) {
+    start += 1;
+  }
+  while (start < stop and
+         std::isspace(static_cast<unsigned char>(s[stop - 1]))) {
+    stop -= 1;
+  }
+  if (stop - start != 8) {
+    throw std::invalid_argument("read_crc32: malformed CRC32 token '" + s +
+                                "'");
+  }
+  uint32_t crc32 = 0;
+  for (size_t i = start; i < stop; ++i) {
+    const char c = s[i];
+    uint32_t digit = 0;
+    if (('0' <= c) and (c <= '9')) {
+      digit = (uint32_t)(c - '0');
+    } else if (('a' <= c) and (c <= 'f')) {
+      digit = (uint32_t)(c - 'a' + 10);
+    } else if (('A' <= c) and (c <= 'F')) {
+      digit = (uint32_t)(c - 'A' + 10);
+    } else {
+      throw std::invalid_argument("read_crc32: malformed CRC32 token '" + s +
+                                  "'");
+    }
+    crc32 = (crc32 << 4) | digit;
+  }
   return crc32;
 }
 

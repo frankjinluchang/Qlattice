@@ -3,6 +3,11 @@
 #include <qlat-utils/lat-data-func.h>
 #include <qlat/selected-points.h>
 
+#include <cctype>
+#include <charconv>
+#include <stdexcept>
+#include <system_error>
+
 namespace qlat
 {  //
 
@@ -215,6 +220,46 @@ void save_points_selection_info(const PointsSelection& psel,
   SYNC_NODE();
 }
 
+namespace
+{  //
+
+[[noreturn]] void throw_txt_value_error(const std::string& message)
+{
+  throw std::invalid_argument("ValueError: " + message);
+}
+
+bool parse_txt_long(const std::string& text, Long& value)
+// Parse one base-10 integer token (optional surrounding whitespace), requiring
+// that the whole token is consumed.  This rejects the garbage/binary count
+// line that istringstream-based read_long used to map silently to 0.
+{
+  size_t begin = 0;
+  size_t stop = text.size();
+  while (begin < stop and
+         std::isspace(static_cast<unsigned char>(text[begin]))) {
+    begin += 1;
+  }
+  while (stop > begin and
+         std::isspace(static_cast<unsigned char>(text[stop - 1]))) {
+    stop -= 1;
+  }
+  if (begin == stop) {
+    return false;
+  }
+  const char* const first = text.data() + begin;
+  const char* const last = text.data() + stop;
+  Long parsed = 0;
+  const std::from_chars_result result =
+      std::from_chars(first, last, parsed, 10);
+  if (result.ec != std::errc() or result.ptr != last) {
+    return false;
+  }
+  value = parsed;
+  return true;
+}
+
+}  // namespace
+
 static PointsSelection load_points_selection_txt(const std::string& path)
 {
   TIMER_VERBOSE("load_points_selection");
@@ -224,22 +269,51 @@ static PointsSelection load_points_selection_txt(const std::string& path)
       ssprintf(": path='%s' with old format. Need to set total_site manually.",
                path.c_str()));
   const std::vector<std::string> lines = qgetlines(path);
-  qassert(lines.size() > 0);
-  const Long len = read_long(lines[0]);
-  qassert(len + 1 <= (Long)lines.size());
+  if (lines.empty()) {
+    throw_txt_value_error(
+        "load_points_selection_txt: .txt file is empty; path='" + path + "'");
+  }
+  Long len = 0;
+  if (not parse_txt_long(lines[0], len) or len < 0) {
+    throw_txt_value_error(
+        "load_points_selection_txt: invalid count line in .txt file; line='" +
+        lines[0] + "' ; path='" + path + "'");
+  }
+  if (len > (Long)lines.size() - 1) {
+    throw_txt_value_error(ssprintf(
+        "load_points_selection_txt: count %ld exceeds point rows in .txt file; "
+        "path='%s'",
+        len, path.c_str()));
+  }
   PointsSelection psel(Coordinate(), len);
   for (Long idx = 0; idx < len; ++idx) {
     const Long k = idx + 1;
     const std::vector<std::string> strs = split_line_with_spaces(lines[k]);
-    if (strs.size() >= 5) {
-      qassert(idx == read_long(strs[0]));
-      const Coordinate xg(read_long(strs[1]), read_long(strs[2]),
-                          read_long(strs[3]), read_long(strs[4]));
-      psel[idx] = xg;
-    } else {
-      displayln(fname + ssprintf(": line is '%s'.", lines[k].c_str()));
-      qassert(false);
+    if (strs.size() < 5) {
+      throw_txt_value_error(ssprintf(
+          "load_points_selection_txt: point row %ld has %ld fields (expected "
+          "five base-10 integers); line='%s' ; path='%s'",
+          idx, (Long)strs.size(), lines[k].c_str(), path.c_str()));
     }
+    Long index = 0;
+    Long coords[4] = {0, 0, 0, 0};
+    if (not parse_txt_long(strs[0], index) or
+        not parse_txt_long(strs[1], coords[0]) or
+        not parse_txt_long(strs[2], coords[1]) or
+        not parse_txt_long(strs[3], coords[2]) or
+        not parse_txt_long(strs[4], coords[3])) {
+      throw_txt_value_error(ssprintf(
+          "load_points_selection_txt: malformed point row %ld (expected "
+          "base-10 integers); line='%s' ; path='%s'",
+          idx, lines[k].c_str(), path.c_str()));
+    }
+    if (index != idx) {
+      throw_txt_value_error(ssprintf(
+          "load_points_selection_txt: point row %ld has index %ld; line='%s' ; "
+          "path='%s'",
+          idx, index, lines[k].c_str(), path.c_str()));
+    }
+    psel[idx] = Coordinate(coords[0], coords[1], coords[2], coords[3]);
   }
   psel.sync_to_acc();
   return psel;

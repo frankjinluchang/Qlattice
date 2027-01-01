@@ -37,8 +37,12 @@ writes one.
 | C++ `load_gauge_field(Field& gf, const std::string& path)` | read 2-row or 3-row NERSC | read/write |
 
 Both save and load return the number of **payload** bytes processed (the ASCII
-header is not counted). A load returns `0` when the file is missing or the
-payload cannot be read in full; `load_gauge_field` then leaves `gf` empty.
+header is not counted). `load_gauge_field` resets `gf` to an empty
+`ColorMatrix` field before doing any I/O, so every failed load below leaves the
+target empty. A missing path, a file smaller than the payload range, and a
+short payload read return `0`; an existing path without a recognized header
+and an invalid `DATATYPE`/`FLOATING_POINT` raise `ValueError` (see
+[Validation and error behavior](#validation-and-error-behavior)).
 
 ## Read/write status and selection
 
@@ -92,8 +96,8 @@ END_HEADER
 | `DIMENSION_1` … `DIMENSION_4` | lattice extents $N_x,N_y,N_z,N_t$ | parsed; defines the loaded geometry |
 | `LINK_TRACE` | recomputed from the field (`gf_avg_link_trace`), `%.12f` | parsed, informational only |
 | `PLAQUETTE` | recomputed from the field (`gf_avg_plaq`), `%.12f` | parsed, informational only |
-| `CHECKSUM` | 32-bit word sum, 8 lowercase hex digits | optional; hex parsing accepts either case; mismatch only warns |
-| `CRC32HASH` | CRC-32 of the payload, 8 lowercase hex digits | optional; mismatch only warns |
+| `CHECKSUM` | 32-bit word sum, 8 lowercase hex digits | optional key; when present, exactly 8 hex digits either case (surrounding whitespace allowed); a present empty or malformed token raises `ValueError`; mismatch only warns |
+| `CRC32HASH` | CRC-32 of the payload, 8 lowercase hex digits | optional key; when present, exactly 8 hex digits either case (surrounding whitespace allowed); a present empty or malformed token raises `ValueError`; mismatch only warns |
 | `CREATOR` | default `Qlat` | ignored |
 | `ARCHIVE_DATE` | wall-clock `ctime` string | ignored |
 | `ENSEMBLE_ID` | default `42` | ignored |
@@ -113,8 +117,12 @@ keys unconditionally from the header, so an absent key yields an empty value
 and the loader rejects the file; unsupported values are rejected as well.
 `CHECKSUM` and `CRC32HASH` are the explicitly optional header keys: when
 absent, their read values remain at the zero defaults, and a checksum or CRC
-mismatch only warns. `LINK_TRACE`, `PLAQUETTE` and the metadata keys are not
-validated against the payload.
+mismatch only warns. When present, each is read by the shared strict CRC
+token parser (`read_crc32`): exactly eight hexadecimal digits in either case,
+with optional surrounding whitespace. An empty, short, long, non-hex or
+trailing-text value raises `ValueError`; the absence of the key is allowed
+only because the reader guards its lookup. `LINK_TRACE`, `PLAQUETTE` and the
+metadata keys are not validated against the payload.
 
 `CREATOR`, `ARCHIVE_DATE`, `ENSEMBLE_ID`, `ENSEMBLE_LABEL`, `BETA` and
 `SEQUENCE_NUMBER` come from `GaugeFieldInfo`, whose defaults are shown above.
@@ -177,8 +185,19 @@ return the number of payload bytes.
 
 - `save_gauge_field` asserts that the input is initialized,
   `DataType.ColorMatrix`, and multiplicity 4.
-- A missing file or a file whose payload cannot be read in full returns `0`
-  from `load_gauge_field` (and from Python `load`) and leaves the field empty.
+- `load_gauge_field` clears the destination to an empty `ColorMatrix` field
+  before reading anything, so every failure below leaves the target empty.
+- A missing path returns `0` from `load_gauge_field` (and from Python `load`):
+  no header is read, and the payload read short-circuits on the nonexistent
+  file before the zero geometry would be built.
+- An existing path without a recognized NERSC header (a zero-length or
+  otherwise headerless file, or a directory) keeps the `GaugeFieldInfo`
+  defaults, whose `total_site` is zero; geometry setup then fails with
+  `ValueError` (`new_size_node[3] > 0`).
+- For a recognized header, the loader reads the final payload-sized byte range
+  from the end of the file. If the file has fewer bytes than that range (for
+  example a header-only or short-payload file), the read is short, the loader
+  returns `0`, and the target remains empty.
 - A missing or unsupported `DATATYPE` (empty or anything other than
   `4D_SU3_GAUGE` or `4D_SU3_GAUGE_3x3`) logs the value and triggers an
   assertion (`qassert(false)`, surfaced as `ValueError` in Python).
@@ -188,15 +207,24 @@ return the number of payload bytes.
 - `CHECKSUM` is the unsigned sum modulo $2^{32}$ of the payload's 32-bit
   words after conversion to native byte order (equivalently, the writer's
   32-bit word sum before it swaps the payload to big-endian). A mismatch
-  emits a rank-0 warning and loading continues.
+  emits a rank-0 warning and loading continues. The key is optional, but a
+  present token must be exactly eight hexadecimal digits (either case,
+  optional surrounding whitespace); a present key with an empty or malformed
+  token raises `ValueError` (`read_crc32`).
 - `CRC32HASH` is the zlib/ISO-HDLC CRC-32 of the stored payload byte stream.
   A mismatch emits a rank-0 warning and loading continues. A file without the
   `CRC32HASH` line defaults the read value to zero, so a non-zero computed CRC
-  warns with the “possibly missing CRC32HASH field” message.
-- The loader reads the final payload-sized byte range from the end of the
-  file. Truncation is detected by the short read; extra trailing bytes after
-  the intended payload are not rejected by a file-size check and can produce a
-  checksum/CRC warning.
+  warns with the “possibly missing CRC32HASH field” message. As with
+  `CHECKSUM`, a present key with an empty or malformed token raises
+  `ValueError`.
+- The loader obtains the final payload-sized byte range by seeking to
+  `file_size - payload_bytes`, not by seeking just past `END_HEADER\n`. If the
+  file is at least payload-size bytes long, the read is complete even when the
+  intended payload lies elsewhere: truncating the payload by fewer bytes than
+  the header length, or appending extra trailing bytes, shifts the bytes that
+  are loaded and normally produces `CHECKSUM` and `CRC32HASH` warnings. Only a
+  file shorter than the payload range, or a short read, returns `0` as
+  described above.
 - `LINK_TRACE` and `PLAQUETTE` are informational; they are not used to verify
   the links.
 
@@ -218,6 +246,16 @@ a `CHECKSUM`/`CRC32HASH` mismatch as an error rather than a warning.
   this reason.
 - `ARCHIVE_DATE` is a wall-clock timestamp, so two saves of the same field at
   different times differ in that header line.
+- `CHECKSUM` and `CRC32HASH` are written as eight-digit tokens (`%08x` for
+  NERSC); the shared strict parser requires exactly eight hex digits, so
+  legacy unpadded `%X` values are rejected.
+- Grid's NERSC writer formats `CHECKSUM` in a 10-character field
+  (`std::hex << std::setw(10)` in `Grid/parallelIO/MetaData.h`). In the
+  installed Grid this right-aligns shorter values with spaces: a full
+  eight-digit value with two padding spaces is accepted after whitespace
+  trimming, while a value with fewer than eight hex digits, or a 10-character
+  zero-padded token, is rejected. The old `sscanf("%X")` parser accepted those
+  shorter/zero-padded forms, so Grid files that previously loaded may now fail.
 - The Python `GaugeField.save`/`load` API has no precision or endian options;
   the file always uses 64-bit components and the writer always uses
   `IEEE64BIG`. The format supports IEEE binary64 only (no 32-bit NERSC

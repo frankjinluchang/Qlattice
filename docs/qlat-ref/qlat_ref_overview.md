@@ -39,11 +39,17 @@ The implementation is split by topic.  The dependency order is acyclic:
 
 ```
 base.py          Coordinate, Geometry, NC          (no internal deps)
-mat.py           ColorMatrix, matrix helpers       (no internal deps)
+mat.py           ColorMatrix, matrix helpers       (base)
 rng.py           RngState                          (no internal deps)
-field.py         FieldColorMatrix, GaugeField,     (base, mat, rng)
+compressed_eigen.py  compressed-eigen archives    (no internal deps)
+data_type.py     DataType, get_dtype               (no internal deps)
+qar.py           QAR archive/index IO              (no internal deps)
+lat_data.py      LatData/LatDim `.lat` codec       (data_type)
+field_io.py      Field/SelectedField/selection IO  (base, data_type, lat_data, qar)
+field.py         FieldColorMatrix, GaugeField,     (base, data_type, field_io, mat)
                  GaugeTransform, GaugeMomentum,
                  FieldRealD
+field_utils.py   FFT and field-shuffle helpers     (base, data_type, field_io)
 observables.py   functionals, divergences          (base, field, mat)
 gauge_fixing.py  fix_gauge, fix_landau/coulomb     (base, field, mat, observables)
 gauge_action.py  GaugeAction, action value         (mat)
@@ -52,7 +58,7 @@ hmc_utils.py     the trajectory drivers            (field, hmc)
 smear.py         SU(3) projection, APE, HYP        (base, field, mat, observables)
 wilson_flow.py   flow step, stout, energy density  (base, field, hmc, mat, observables)
 wilson_flow_utils.py  the in-place flow driver     (field, hmc, hmc_utils, observables, wilson_flow)
-cgfhmc.py        Canonical Gauge-Fixed HMC         (hmc, hmc_utils, gauge_fixing)
+cgfhmc.py        Canonical Gauge-Fixed HMC         (base, field, gauge_fixing, hmc, hmc_utils)
 gauge.py         the historical gauge-only facade   (base, mat, field, rng, observables, gauge_fixing, gauge_action)
 __init__.py      the public names of every topic module
 tests.py         historical shim: `python3 -m qlat_ref.tests`
@@ -62,7 +68,13 @@ tests.py         historical shim: `python3 -m qlat_ref.tests`
 |---|---|
 | `qlat_ref.base` | `Coordinate`, `Geometry`, `NC`, `get_dirs`, `get_total_site` |
 | `qlat_ref.mat` | `ColorMatrix`, `get_matrix_adjoint`, `get_traceless_antihermitian_part`, `get_su3_exp`, `get_unitarized`, `get_unitarity_error`, `check_unitarity`, `get_random_su3_field` |
+| `qlat_ref.data_type` | `DataType`, `get_dtype` |
+| `qlat_ref.lat_data` | `LatData`, `LatDim`, `lat_dim_number`, `load_lat_data`, `save_lat_data` |
+| `qlat_ref.qar` | `QAR_FORMAT_LINE`, `QAR_INDEX_FORMAT_LINE`, `QarFormatError`, `QarSegment`, `QarIndexEntry`, `parse_qar_bytes`, `build_qar`, `parse_qar_index`, `build_qar_index`, `read_qar`, `write_qar`, `read_qar_index`, `write_qar_index` |
+| `qlat_ref.compressed_eigen` | `CompressedEigenSystemData` |
 | `qlat_ref.field` | `FieldColorMatrix`, `FieldRealD`, `GaugeField`, `GaugeTransform`, `GaugeMomentum`, `get_array_from_field`, `get_field_from_array`, `apply_gauge_transform`, `apply_gauge_transform_to_momentum`, `get_staple_sum`, `get_local_gauge_gradient`, `get_unit_gauge_field`, `get_random_gauge_field`, `get_random_gauge_transform`, `gm_apply_gauge_transformation` |
+| `qlat_ref.field_io` | `Field`, `SelectedField`, `SelectedPoints`, `FieldSelection`, `PointsSelection`, `ShuffledFieldsReader`, `ShuffledFieldsWriter`, `open_fields`, `save_fields`, `load_fields`, `fields_build_index`, `fields_has_duplicates`, `list_fields`, `get_psel_single`, `get_psel_tslice`, `is_matching_fsel`, `lat_data_from_points_selection`, `points_selection_from_lat_data`, `load_points_selection`, `save_points_selection`, and the CPS/Grid propagator helpers |
+| `qlat_ref.field_utils` | `CommMarks`, `CommPlan`, `FastFourierTransform`, `field_char_shift`, `field_shift`, `shuffle_field`, `shuffle_field_back`, `shuffle_field_char`, `shuffle_field_char_back`, `mk_fft`, `mk_left_expanded_field`, `mk_phase_field`, `make_field_expand_comm_plan`, `set_marks_field_all` |
 | `qlat_ref.observables` | `get_link_array`, `get_site_array`, `get_gauge_functional`, `get_gauge_divergence`, `get_coulomb_functional_list`, `get_coulomb_divergence_list`, `get_divergence_from_gradient`, `get_unitarity_error_typed` |
 | `qlat_ref.gauge_fixing` | `fix_gauge`, `fix_landau_gauge`, `fix_coulomb_gauge`, `_fix_gauge` |
 | `qlat_ref.gauge_action` | `GaugeAction`, `get_gauge_action` |
@@ -190,18 +202,27 @@ stout smearing, the Wilson-flow step and driver, and the energy density.
 
 ## Known Deviations from qlat
 
-Everything below is deliberate and is listed in `DEVIATIONS` in
-`qlat/tests/test_ref_interface_parity.py` (and, where it affects values, in
-`qlat/tests/test_ref_parity.py`), so it is checked rather than skipped.
-There is **no** Coulomb direction-set deviation: both packages fix the spatial
-directions `(0, 1, 2)`.
+Everything below is deliberate and is checked rather than skipped: the shared
+Python API behavioural deviations are registered in `DEVIATIONS` in
+`qlat/tests/test_ref_interface_parity.py` (and, where they affect values, in
+`qlat/tests/test_ref_parity.py`), while items 3 and 9 record an agreement and
+a return-type difference that are not entries in that dictionary.  Item 2 and
+items 10–14 describe file-format policies: they are also not entries in
+`DEVIATIONS`, which covers the shared Python API, but are pinned by
+qlat-ref's frozen-format tests (`qlat-ref/tests/test_field_io_format.py`,
+`test_lat_data.py`, `test_qar_format.py` and
+`test_compressed_eigen_format.py`) and, on the `qlat` side, by the format
+pages linked below.  There is **no** Coulomb direction-set deviation: both
+packages fix the spatial directions `(0, 1, 2)`.
 
 1. **`info` carries one extra key.**  The fixing dictionary contains every key
    `qlat` provides plus `dirs`, the tuple of link directions that was actually
    used.  This is a superset, never a substitution.
-2. **Corrupt files raise instead of warning.**  On a `CHECKSUM`/`CRC32HASH`
-   mismatch `qlat` prints a warning and continues; `qlat_ref` raises `IOError`,
-   because silently accepting corrupt data defeats the purpose of a reference.
+2. **Corrupt files raise instead of warning.**  On a header checksum mismatch
+   (`CHECKSUM`, or NERSC `CRC32HASH`) `qlat` prints a warning and continues;
+   `qlat_ref` raises (`OSError` for NERSC, `ValueError` for CPS), because
+   silently accepting corrupt data defeats the purpose of a reference.  Item
+   10 gives the required-key and error/target-state details.
 3. **A default `Geometry()` is empty but safe, in both packages.**  It used to
    be a deviation: `q.Geometry().spatial_volume` raised `SIGFPE` (an integer
    divide-by-zero that killed the interpreter) while `qlat_ref` returned `0`.
@@ -242,14 +263,133 @@ directions `(0, 1, 2)`.
    `qlat_ref` has no selected-points types.  Reference field
    `copy(is_copying_data=False)` now allocates an independent fresh zeroed
    array like qlat.
+10. **The NERSC and CPS readers are strict and validate before mutating the
+    receiver.**  The reference requires the same keys for a successful load
+    but reports missing/invalid ones explicitly: NERSC needs `DATATYPE`
+    (`4D_SU3_GAUGE` or `4D_SU3_GAUGE_3x3`) and `FLOATING_POINT` (`IEEE64BIG`
+    or `IEEE64LITTLE`); CPS needs `DIMENSION_i`, `CHECKSUM`, `FLOATING_POINT`,
+    and `DATA_PER_SITE == 18`.  It parses dimensions as complete integer
+    tokens (CPS checks a decimal-integer pattern, NERSC uses Python `int`),
+    whereas qlat uses `reads` numeric-prefix parsing and accepts `2junk` or
+    `2.0` as 2.  A missing path and a file whose total size is below the
+    declared payload byte count (the usual header-only case) return 0 and
+    clear the target in both.  If the total size is large enough but the
+    payload read from the header is short, `qlat_ref` raises (`OSError` for
+    NERSC, `ValueError` for CPS) and leaves the target unchanged; qlat seeks
+    to `file_size - payload_bytes`, so it can load shifted bytes from EOF (a
+    checksum/CRC warning can expose the damage, but not always).  `qlat_ref`
+    ignores bytes after the declared payload;
+    qlat's EOF-relative read shifts the loaded data, generally with a warning.
+    A checksum mismatch is an `OSError` for NERSC and a `ValueError` for CPS
+    in `qlat_ref`, while qlat emits `qwarn` and continues; NERSC
+    `CHECKSUM`/`CRC32HASH` are optional, CPS `CHECKSUM` is required.  qlat's
+    NERSC loader clears its receiver before reading, so failed NERSC loads
+    leave it empty; its CPS loader validates the header before assigning and
+    preserves the receiver on error paths, like `qlat_ref` for both formats.
+    `qlat_ref` validates first and clears only on the return-0 paths.  An
+    empty/headerless NERSC file is an `OSError` in `qlat_ref` but a
+    `ValueError` in qlat (from its assertions/geometry checks); a directory or
+    a headerless CPS file is a `ValueError` in both.  qlat's checksum warnings
+    have no counterpart because `qlat_ref` raises.  Present CRC tokens require
+    exactly eight hex digits in both (case-insensitive, surrounding whitespace
+    allowed, no `0x` or trailing text, legacy unpadded values rejected):
+    `qlat`'s strict `read_crc32` now matches `qlat_ref`, so this is a shared
+    rule.  See the [NERSC](../qlat/formats/gauge-nersc.md) and
+    [CPS](../qlat/formats/gauge-cps-transform.md) format pages.
+11. **Field archives use the same strict tail checks; qlat has truncation
+    helpers.**  A truncated payload tail remains listed; loading the affected
+    record raises `ValueError` (`truncated archive data` in `qlat_ref`) and a
+    fresh qlat_ref target stays uninitialized.  Appending repairs the archive
+    by discarding the incomplete tail.  A record header or partial tag cut off
+    at EOF is tolerated by listing and removed by append.  A garbage tail is
+    rejected by both on open/append with their own `ValueError` messages
+    (qlat's cites the failed `offset_start + pos == offset_end` agreement;
+    `qlat_ref` reports a malformed archive tag).  If a node's only record is
+    truncated in its header, `qlat_ref`'s listing raises `ValueError` ("has no
+    record on node") and qlat's per-node listing agreement rejects the same
+    archive.  Only qlat exposes `truncate_fields` and
+    `properly_truncate_fields`.  An **empty-sparse selection record** (no
+    selected sites anywhere) is a shared edge case: both reject `Field.load`
+    because no stored block size gives a multiplicity (qlat:
+    `field_load: selected field record has no selected points; cannot
+    determine multiplicity`; `qlat_ref`: `Field.load: archive sparse field
+    record has no selected points; cannot determine multiplicity`).  Both
+    `SelectedField.load` calls succeed with an empty selection: an initialized
+    receiver with positive multiplicity keeps it (shape `(0, m)`); a receiver
+    with no selection/multiplicity becomes an uninitialized empty
+    `SelectedField` with the recovered empty selection, multiplicity 0, shape
+    `(0, 0)`.  A receiver selection containing any selected site is rejected in
+    both (collectively in qlat's MPI loader; `qlat_ref` is serial); qlat
+    reports `field_load: selected field does not contain receiver selection`,
+    qlat_ref reports `SelectedField.load:
+    receiver selection does not match the archive sparse record`.  An empty
+    receiver selection built on a different `total_site` is accepted by qlat
+    (its empty branch checks only the selected-site count) but rejected by
+    `qlat_ref` with `SelectedField.load: receiver selection total_site
+    mismatch`; matching-geometry and nonempty-receiver cases agree, and no data
+    are loaded.  See the
+    [field archive](../qlat/formats/field-archive.md) and
+    [selected-field](../qlat/formats/selected-field.md) format pages.
+12. **QAR reading is strict in `qlat_ref` and tolerant in `qlat_utils`.**
+    `qlat_utils` warns and skips trailing garbage (and provides
+    `properly_truncate_qar_file`), stops volume discovery at the first gap,
+    and falls back to a scan when the companion index is stale.  `qlat_ref`
+    raises `QarFormatError` for trailing garbage, a malformed header or
+    index, and a missing companion volume; it requires contiguous volumes and
+    does not trust a stale index.  `read_qar(..., use_index=False)` skips only
+    the index check, not the archive-body checks.  `write_qar` writes a single
+    volume and has no `qfopen` parent/nested archives or
+    `q_qar_multi_vol_max_size` auto-splitting.  See the
+    [QAR format page](../qlat-utils/formats/qar.md#reader-tolerance-and-qlat-ref-strictness).
+13. **Compressed-eigen metadata is stricter in `qlat_ref`.**  Both readers now
+    require `s[0..4]`, `b[0..4]`, `nb[0..4]`, `neig`, `nkeep`,
+    `nkeep_single`, `blocks` and `FP16_COEF_EXP_SHARE_FLOATS`, and report a
+    missing required key explicitly (`qlat` prefixes the message with
+    `malformed compressed-eigen metadata:`); a present blank/non-numeric
+    required value is an invalid-integer error.  qlat still accepts a complete
+    integer prefix (`2junk` and `2.0` read as 2); `qlat_ref` requires the whole
+    token.  `qlat_ref` additionally requires `gs[0..3]` all present or all
+    absent, and rejects all-zero/partial `gs`, non-positive or non-divisible
+    `total_site`, and a zero total-node count; qlat treats an all-zero `gs`
+    like a missing legacy grid and guesses it, while partial or non-positive
+    grids are left to later volume/grid assertions.  Both use the same six
+    candidate grids and the `node_site` fallback.  Present CRC tokens require
+    exactly eight hex digits in both.  qlat's list ends when the key is absent,
+    or at EOF with an empty value (zero characters after `crc32[i] = `, with no
+    newline); an inline blank line or whitespace-only value reaches
+    `read_crc32` and raises, and `qlat_ref` reports any blank or whitespace-only
+    token as malformed.  The CRC zero-fill paths are unreachable for an
+    accepted archive in both.  Neither loader validates the FP16 coefficient
+    divisibility/group-size relation; that assertion runs only when decoding
+    eigenvectors.  `qlat_ref` is also serial and accepts any archive node
+    grid, exposes read-only metadata and eigenvalue accessors that qlat's
+    handle does not, and omits `eigen_system_repartition`,
+    `check_compressed_eigen_vectors` and FP16 encoding; its module docstring
+    lists these API differences.  See the
+    [compressed-eigen format page](../qlat/formats/compressed-eigen.md).
+14. **Legacy `PointsSelection` `.txt` is strict in both; qlat logs, qlat_ref
+    is silent.**  `qlat_ref` validates the count and the first `n` rows with
+    complete base-10 integer tokens, rejects malformed, short or non-integer
+    rows, wrong row indices and out-of-range values with `ValueError`, ignores
+    rows after the declared count, and accepts surrounding whitespace and
+    trailing lines.  qlat's C++ reader now enforces strict count/row
+    validation, including rejecting a binary `.lati` renamed to `.txt`, but
+    it parses coordinates into a 64-bit `Long` and narrows them to the
+    coordinate type without `qlat_ref`'s signed 32-bit range check.  qlat's
+    `std::from_chars` token parser also rejects a leading `+` on the count,
+    index and coordinate tokens, while `qlat_ref`'s signed-integer pattern
+    accepts it.  qlat also emits `qwarn` messages on `.txt` save and load
+    ("old format. Need to set total_site manually..."); `qlat_ref` is silent.
+    See the [points-selection](../qlat/formats/points-selection.md) and
+    [selected-field](../qlat/formats/selected-field.md) format pages.
 
 The reasoning, the reproductions and the upstream status of every underlying
 `qlat` defect are recorded in `tmp/qlat-ref-reorg/qlat-issues.md`.
 
 ## Self-Checks
 
-The suite is **444 qlat-free tests in 17 test modules**, all run by default
-(**0 skipped, 0 xfailed; 423 subtests**), and needs only `numpy`.  The 18
+The suite is **543 qlat-free tests in 20 test modules**, all run by default
+(**0 skipped, 0 xfailed; 639 subtests**), and needs only `numpy`.  The 18
 former slow multi-trajectory tests now run with reduced trajectory counts, and
 `TestPackaging` resolves `meson.build` relative to the source tree and fails
 hard if it is missing (no skip fallback).  It runs under **pytest +
@@ -292,11 +432,10 @@ python3 -m pytest tests/test_cgfhmc_slow.py -v
 `tests/test_rng.py::TestValidationSurvivesOptimization` re-runs the RNG
 validation under `-O` to prove the checks survive.
 
-Measured in the final memory-policy build-7 direct suite: the default xdist run
-reports **444 passed, 423 subtests** in 40.76 s (default) and 41.15 s
-(cudasupport); the earlier fresh task-130 default Nix environment reported
-41.74 s; serial mode (`python3 -m pytest -n 0` or `unittest discover`) remains
-supported.
+In the current environment the default xdist run reports **543 passed,
+639 subtests** in 41.97 s, and the serial `-n 0` run reports **543 passed,
+639 subtests** in 99.07 s; serial mode
+(`python3 -m pytest -n 0` or `unittest discover`) remains supported.
 
 Cross-checking against a live `qlat` now happens in `qlat`'s own suite —
 `qlat/tests/test_ref_parity.py` and `qlat/tests/test_ref_interface_parity.py`,

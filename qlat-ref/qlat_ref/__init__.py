@@ -9,8 +9,16 @@ module                  contents
 ======================  ================================================
 :mod:`qlat_ref.base`    ``Coordinate``, ``Geometry``, ``NC``
 :mod:`qlat_ref.mat`     ``ColorMatrix`` and the matrix algebra
+:mod:`qlat_ref.data_type`  ``DataType`` and ``get_dtype``
 :mod:`qlat_ref.field`   ``FieldColorMatrix``, ``GaugeField``,
                         ``GaugeTransform``, ``GaugeMomentum``, ``FieldRealD``
+:mod:`qlat_ref.field_io`   ``Field``/``SelectedField``/``PointsSelection``
+                        and the local, distributed and archive field formats
+:mod:`qlat_ref.field_utils`  FFT, shuffling and left-expanded field helpers
+:mod:`qlat_ref.lat_data`  ``LatData``/``LatDim`` and the ``.lat`` codec
+:mod:`qlat_ref.qar`     public QAR archive/index IO
+:mod:`qlat_ref.compressed_eigen`  ``CompressedEigenSystemData`` and the
+                        compressed-eigen archive format
 :mod:`qlat_ref.observables`  gauge functionals and divergences
 :mod:`qlat_ref.gauge_fixing` Landau and Coulomb gauge fixing
 :mod:`qlat_ref.gauge_action` ``GaugeAction`` and the gauge action
@@ -38,6 +46,7 @@ Documentation: ``docs/qlat-ref/qlat_ref_overview.md``\n
 from . import (
     base,
     cgfhmc,
+    compressed_eigen,
     data_type,
     field,
     field_io,
@@ -50,6 +59,7 @@ from . import (
     lat_data,
     mat,
     observables,
+    qar,
     rng,
     smear,
     wilson_flow,
@@ -77,6 +87,7 @@ from .cgfhmc import (
     schedule_step_weights,
     validate_schedule,
 )
+from .compressed_eigen import CompressedEigenSystemData
 from .data_type import DataType, get_dtype
 from .field import (
     FieldColorMatrix,
@@ -190,6 +201,21 @@ from .observables import (
     get_site_array,
     get_unitarity_error_typed,
 )
+from .qar import (
+    QAR_FORMAT_LINE,
+    QAR_INDEX_FORMAT_LINE,
+    QarFormatError,
+    QarIndexEntry,
+    QarSegment,
+    build_qar,
+    build_qar_index,
+    parse_qar_bytes,
+    parse_qar_index,
+    read_qar,
+    read_qar_index,
+    write_qar,
+    write_qar_index,
+)
 from .rng import RngState
 from .smear import gf_ape_smear, gf_ape_smear_spatial, gf_hyp_smear, gf_su_projection
 from .wilson_flow import (
@@ -202,9 +228,12 @@ from .wilson_flow_utils import gf_wilson_flow
 
 __all__ = [
     "NC",
+    "QAR_FORMAT_LINE",
+    "QAR_INDEX_FORMAT_LINE",
     "ColorMatrix",
     "CommMarks",
     "CommPlan",
+    "CompressedEigenSystemData",
     "Coordinate",
     "DataType",
     "FastFourierTransform",
@@ -220,6 +249,9 @@ __all__ = [
     "LatData",
     "LatDim",
     "PointsSelection",
+    "QarFormatError",
+    "QarIndexEntry",
+    "QarSegment",
     "RngState",
     "SelectedField",
     "SelectedPoints",
@@ -229,10 +261,13 @@ __all__ = [
     "apply_gauge_transform",
     "apply_gauge_transform_to_momentum",
     "base",
+    "build_qar",
+    "build_qar_index",
     "c_field_from_file",
     "c_field_from_schedule",
     "cgfhmc",
     "check_unitarity",
+    "compressed_eigen",
     "data_type",
     "field",
     "field_char_shift",
@@ -315,8 +350,13 @@ __all__ = [
     "mk_phase_field",
     "observables",
     "open_fields",
+    "parse_qar_bytes",
+    "parse_qar_index",
     "partial_refresh_momentum_mode",
     "points_selection_from_lat_data",
+    "qar",
+    "read_qar",
+    "read_qar_index",
     "regularize_c_field",
     "resolve_k_cut",
     "rng",
@@ -348,4 +388,6 @@ __all__ = [
     "validate_schedule",
     "wilson_flow",
     "wilson_flow_utils",
+    "write_qar",
+    "write_qar_index",
 ]

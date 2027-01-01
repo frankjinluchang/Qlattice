@@ -1,0 +1,12 @@
+#!/usr/bin/env qar-glimpse
+
+QAR-FILE 4 6 6
+fn-b
+info-b
+second
+
+QAR-FILE 7 9 12
+fn-skip
+info-skip
+skip-payload
+

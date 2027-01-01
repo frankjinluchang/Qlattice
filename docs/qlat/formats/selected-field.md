@@ -111,7 +111,19 @@ On load:
   produce misordered data.
 
 The sparse archive record does carry a bitset and can therefore reconstruct a
-selection; see [field-archive](field-archive.md).
+selection; see [field-archive](field-archive.md). An archive sparse record can
+also select no sites at all (a bitset-only payload). `SelectedField.load`
+still succeeds with an empty selection in that case: a receiver initialized
+with a positive multiplicity keeps that multiplicity and its empty selection,
+with shape `(0, multiplicity)`; a receiver with no selection or multiplicity
+becomes an uninitialized empty `SelectedField` with the recovered empty
+selection, multiplicity 0, and shape `(0, 0)`. A receiver selection containing
+any site is rejected. An empty receiver selection built on a different
+`total_site` is accepted by qlat but rejected by `qlat_ref`
+(`SelectedField.load: receiver selection total_site mismatch`); see
+[field-archive](field-archive.md). Loading the same record into a `Field` fails
+because no multiplicity can be recovered; the full policy is in
+[field-archive](field-archive.md).
 
 ## Byte order, CRC, and errors
 

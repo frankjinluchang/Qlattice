@@ -48,6 +48,7 @@ from .helpers import qr
 # Shared function names: qlat_ref's exported name -> qlat's name.  They are the
 # same string everywhere, and the mapping exists so a future rename is one line.
 SHARED_FUNCTIONS = {
+    "CompressedEigenSystemData": "CompressedEigenSystemData",
     "fields_build_index": "fields_build_index",
     "fields_has_duplicates": "fields_has_duplicates",
     "is_matching_fsel": "is_matching_fsel",
@@ -108,6 +109,19 @@ SHARED_FUNCTIONS = {
 # reference implementation), so exporting them is an addition, not an invented
 # alias for something qlat already has.
 EXTRAS = {
+    "QAR_FORMAT_LINE": "pure-Python QAR reference API (qlat_utils.qar spells the Cython reader differently)",
+    "QAR_INDEX_FORMAT_LINE": "pure-Python QAR reference API (qlat_utils.qar spells the Cython reader differently)",
+    "QarFormatError": "pure-Python QAR reference error type (no qlat top-level counterpart)",
+    "QarIndexEntry": "pure-Python QAR reference index entry record (no qlat counterpart)",
+    "QarSegment": "pure-Python QAR reference segment record (no qlat counterpart)",
+    "build_qar": "pure-Python QAR reference archive builder (no qlat top-level counterpart)",
+    "build_qar_index": "pure-Python QAR reference index builder (no qlat top-level counterpart)",
+    "parse_qar_bytes": "pure-Python QAR reference archive parser (no qlat top-level counterpart)",
+    "parse_qar_index": "pure-Python QAR reference index parser (no qlat top-level counterpart)",
+    "read_qar": "pure-Python QAR reference archive reader (no qlat top-level counterpart)",
+    "read_qar_index": "pure-Python QAR reference index reader (no qlat top-level counterpart)",
+    "write_qar": "pure-Python QAR reference archive writer (no qlat top-level counterpart)",
+    "write_qar_index": "pure-Python QAR reference index writer (no qlat top-level counterpart)",
     "NC": "the colour dimension, a module constant of the reference",
     "_fix_gauge": "internal fixing core that also returns the iterated field",
     "apply_gauge_transform": "array bridge: apply gt to a plain link array",
@@ -151,6 +165,7 @@ EXTRAS = {
 TOPIC_MODULES = {
     "base": "topic split of the reference package",
     "cgfhmc": "mirrors qlat.cgfhmc",
+    "compressed_eigen": "pure-Python compressed-eigen reference (qlat exposes the class, not a module)",
     "field": "topic split of the reference package",
     "gauge": "backward-compatible facade (kept permanently, see AGENTS.md)",
     "gauge_action": "mirrors qlat.gauge_action",
@@ -159,6 +174,7 @@ TOPIC_MODULES = {
     "hmc_utils": "mirrors qlat.hmc_utils",
     "mat": "mirrors qlat.mat",
     "observables": "topic split of the reference package",
+    "qar": "pure-Python QAR reference (qlat exposes the Cython qlat_utils.qar with a different API)",
     "rng": "mirrors qlat_utils.rng_state",
     "smear": "mirrors qlat.smear",
     "wilson_flow": "mirrors qlat.wilson_flow",
@@ -179,6 +195,10 @@ MODULE_EXTRAS = {
 # types are compared by presence; the method *signatures* are compared wherever
 # both sides are inspectable (see ``TestMethodSignatures``).
 TYPE_INTERFACES = {
+    "CompressedEigenSystemData": {
+        "methods": ("load", "save"),
+        "attributes": (),
+    },
     "Geometry": {
         "methods": (
             "coordinate_from_index",
@@ -310,6 +330,66 @@ TYPE_INTERFACES = {
 }
 
 TYPE_EXTRAS = {
+    (
+        "CompressedEigenSystemData",
+        "block_site",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "blocks",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "crc32",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "eigen_values",
+    ): "read-only compressed-eigen eigenvalue accessor; qlat exposes none",
+    (
+        "CompressedEigenSystemData",
+        "fp16_coef_exp_share_floats",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "ls",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "metadata",
+    ): "read-only compressed-eigen metadata mapping; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "neig",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "nkeep",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "nkeep_fp16",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "nkeep_single",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "node_block",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "node_site",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "total_node",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
+    (
+        "CompressedEigenSystemData",
+        "total_site",
+    ): "read-only compressed-eigen metadata accessor; qlat exposes no metadata",
     ("RngState", "newtype"): "C++ RngState::newtype is not exposed by qlat's binding",
     ("RngState", "reset"): "the C++ RngState::reset is not exposed by qlat's binding",
     ("GaugeField", "show_geo"): "a reference __repr__ helper, not part of qlat's API",

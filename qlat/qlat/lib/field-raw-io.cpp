@@ -2077,7 +2077,13 @@ static Long raw_archive_read_field_shards(
     return 0;
   }
   total_site = f_bcast_any(total_site, total_site != Coordinate());
-  multiplicity = f_bcast_any(multiplicity, multiplicity != 0);
+  // A sparse selected-field record with an empty selection has a bitset-only
+  // payload: no shard has a site payload to derive a multiplicity from.  In
+  // that case f_bcast_any(multiplicity, multiplicity != 0) has no contributor
+  // and would assert.  Keep the documented Field-load failure below instead.
+  if (glb_any(multiplicity != 0)) {
+    multiplicity = f_bcast_any(multiplicity, multiplicity != 0);
+  }
   if (0 == multiplicity) {
     raw_throw_value(
         "field_load: selected field record has no selected points; cannot "
@@ -2402,7 +2408,13 @@ static Long raw_archive_read_selected_shards(
   }
   if (0 != total_bytes) {
     total_site = f_bcast_any(total_site, total_site != Coordinate());
-    mult = f_bcast_any(mult, mult != 0);
+    // An empty sparse selection has a bitset-only payload (total_bytes > 0)
+    // but no selected-site blocks, so no rank can derive a multiplicity.  Do
+    // not assert in f_bcast_any on that collective no-op; the SelectedField
+    // loader below handles mult == 0 explicitly.
+    if (glb_any(mult != 0)) {
+      mult = f_bcast_any(mult, mult != 0);
+    }
   }
   return total_bytes;
 }
@@ -2499,6 +2511,33 @@ Long raw_selected_field_archive_load(SelectedField& out,
                     });
     update_field_selection(recovered);
     use_fsel = &recovered;
+  }
+  if (0 == mult) {
+    // Sparse SelectedField record with no selected sites anywhere: the
+    // payload is bitset-only and stores no block size, so the multiplicity
+    // cannot be recovered from the file.  Loading into a SelectedField
+    // succeeds with an empty selection; the Field loader rejects the same
+    // record above because a Field needs a multiplicity.  A receiver that
+    // selects any site does not match the empty archive selection.
+    if (glb_any(known_fsel != nullptr and known_fsel->n_elems != 0)) {
+      raw_throw_value(
+          "field_load: selected field does not contain receiver selection");
+    }
+    qassert(use_fsel->n_elems == 0);
+    if (out.is_initialized() and out.get_multiplicity() > 0) {
+      // Keep a positive receiver multiplicity when there is no stored block
+      // size to replace it (same policy as the qlat-ref SelectedField loader).
+      out = SelectedField(*use_fsel, out.get_multiplicity(), out.elem_type);
+      out.set_mem_type(MemType::Cpu);
+    } else {
+      // No receiver multiplicity is available: return an uninitialized empty
+      // SelectedField with the empty selection attached.
+      out = SelectedField(out.elem_type);
+      share_selected_field_selection(out, *use_fsel);
+    }
+    out.set_mem_type(out_mem_type);
+    timer.flops += total_bytes;
+    return total_bytes;
   }
   SelectedField raw_sf;
   std::vector<FieldSelection> plan_fsels;

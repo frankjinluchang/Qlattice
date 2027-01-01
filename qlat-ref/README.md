@@ -54,6 +54,12 @@ print(qr.hmc.gm_hamilton_node(qr.GaugeMomentum(qr.Geometry(qr.Coordinate((2, 2, 
 print(qr.gauge.get_gauge_functional(U))     # facade: dirs defaults to all four
 ```
 
+The IO layers are `data_type` → `lat_data` → `field_io` → `field_utils`
+(`field_io` also uses `base` and `qar`); `qar` and `compressed_eigen` are
+independent standard-library modules (no internal dependencies) for the QAR
+archive/index container and the compressed-eigen archive format, and their
+public names are re-exported the same way.
+
 The top level keeps `qlat`'s exact signatures, so
 `qr.get_gauge_functional(U)` is a `TypeError` (qlat requires `dirs`); the
 facade is the one place that defaults it.
@@ -144,8 +150,8 @@ running from inside it) still works as a no-install fallback.
 
 The tests are a standard-library `unittest` suite in `tests/` (they are part of
 the source tree and of the sdist, but are not installed with the package).  It
-is **423 tests in 16 test modules**, all run by default (**0 skipped, 0 xfailed;
-226 subtests**), and it is **qlat-free**: it needs only `numpy`, and no test
+is **543 tests in 20 test modules**, all run by default (**0 skipped, 0 xfailed;
+639 subtests**), and it is **qlat-free**: it needs only `numpy`, and no test
 module imports `qlat` (the `tests/data/make-*.py` regenerators are developer-only
 scripts that are not part of the suite).  Two runners are supported and run the
 same suite; only the speed differs.
@@ -178,8 +184,8 @@ The defaults are `-n auto --maxprocesses=8 --dist loadfile`:
   This is the same file-per-worker setting the other packages use; it stays as
   it is because `--dist load` would interleave a module's tests between workers
   (`qlat-ref` has no MPI and no other process-global state of its own).
-- `--maxprocesses=8` caps the worker count.  The suite is 16 files, so beyond
-  ~16 workers only startup cost grows, and the cap keeps a 64-core host from
+- `--maxprocesses=8` caps the worker count.  The suite is 20 files, so beyond
+  ~20 workers only startup cost grows, and the cap keeps a 64-core host from
   spawning 64 interpreters.
 
 **unittest (no extra dependencies).**  Still fully supported — this is the
@@ -198,14 +204,14 @@ python3 -m unittest discover -s qlat-ref/tests -t qlat-ref -v
 The historical `python3 -m qlat_ref.tests` entry point still works as a thin
 shim around the same suite.
 
-**Timings** (423 tests in 16 test modules, all run by default; measured in the
+**Timings** (543 tests in 20 test modules, all run by default; measured in the
 rebuilt Nix environment, with pytest and pytest-xdist installed):
 
 | Invocation | Result |
 |---|---|
-| `pytest` (default, xdist with up to 8 workers) | **41.56 s reported / 42.55 s wall** |
-| `pytest -n 0` (serial) | **97.67 s reported / 98.62 s wall** |
-| `unittest discover` (serial, no xdist needed) | same suite, **~98 s** |
+| `pytest` (default, xdist with up to 8 workers) | **41.97 s** |
+| `pytest -n 0` (serial) | **99.07 s** |
+| `unittest discover` (serial, no xdist needed) | same suite, serial timing not repeated in this run |
 
 `TestPackaging` in `tests/test_interface_parity.py` locates `meson.build`
 relative to the source tree and fails hard if it is missing (no skip fallback).
@@ -246,6 +252,10 @@ needs no `qlat` at all.  Nothing below imports `qlat`:
 | `tests/test_hmc_slow.py` | multi-trajectory statistics (reduced trajectory counts; runs by default) |
 | `tests/test_cgfhmc.py` | the CGFHMC `c(k)` grid and its folding, the regularizer, the partial momentum refresh laws and the driver's `dK` accounting, against independently computed values and the golden chains in `tests/data/cgfhmc-vectors.json` |
 | `tests/test_cgfhmc_slow.py` | CGFHMC ensemble stationarity, chain health, and the field/refresh invariants repeated on a larger lattice (reduced trajectory/sample counts; runs by default) |
+| `tests/test_field_io_format.py` | frozen field and field-selection format oracles, native `sizeof(M)` multiplicity scaling, selection IO rules, and archive record validation |
+| `tests/test_lat_data.py` | LatData metadata/payload limits, strict decimal and CRC parsing, truncation and trailing bytes, and directory-path errors |
+| `tests/test_qar_format.py` | QAR archive and index parsing/building, multi-volume reads, and strict validation against the frozen QAR fixtures |
+| `tests/test_compressed_eigen_format.py` | compressed-eigen metadata and eigenvalue parsing, node-file size/CRC checks, and canonical save against the frozen archives |
 | `tests/test_interface_parity.py` | the public surface (`__all__` resolves), the gauge-facade defaults, the declared behaviour observable without `qlat`, and the packaging checks (source-relative `meson.build` lookup; missing file is a hard failure, not a skip) |
 
 `tests/data/` holds the reference vectors (`rng-vectors.json`,

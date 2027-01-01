@@ -89,6 +89,49 @@ CompressedEigenSystemInfo populate_eigen_system_info(
   return cesi;
 }
 
+static std::string get_required_metadata_prop(
+    const std::vector<std::string>& lines, const std::string& key)
+{
+  const std::string value = info_get_prop(lines, key + " = ");
+  if (value.empty()) {
+    throw std::invalid_argument("ValueError: missing required metadata key '" +
+                                key + "'");
+  }
+  return value;
+}
+
+static Int read_required_metadata_int(const std::vector<std::string>& lines,
+                                      const std::string& key)
+{
+  const std::string value = get_required_metadata_prop(lines, key);
+  std::istringstream in(value);
+  Int ret = 0;
+  if (not(static_cast<bool>(in >> ret))) {
+    throw std::invalid_argument(
+        "ValueError: invalid integer value for required metadata key '" + key +
+        "': '" + remove_trailing_newline(value) + "'");
+  }
+  return ret;
+}
+
+static bool read_optional_metadata_int(const std::vector<std::string>& lines,
+                                       const std::string& key, Int& out)
+{
+  const std::string value = info_get_prop(lines, key + " = ");
+  if (value.empty()) {
+    return false;
+  }
+  std::istringstream in(value);
+  Int ret = 0;
+  if (not(static_cast<bool>(in >> ret))) {
+    throw std::invalid_argument(
+        "ValueError: invalid integer value for metadata key '" + key + "': '" +
+        remove_trailing_newline(value) + "'");
+  }
+  out = ret;
+  return true;
+}
+
 CompressedEigenSystemInfo read_compressed_eigen_system_info(
     const std::string& root)
 {
@@ -100,36 +143,33 @@ CompressedEigenSystemInfo read_compressed_eigen_system_info(
     try {
       std::vector<std::string> lines = qgetlines(root + "/metadata.txt");
       for (Int i = 0; i < 4; ++i) {
-        reads(cesdi.node_site[i],
-              info_get_prop(lines, ssprintf("s[%d] = ", i)));
-        reads(cesdi.block_site[i],
-              info_get_prop(lines, ssprintf("b[%d] = ", i)));
-        Int nb;
-        reads(nb, info_get_prop(lines, ssprintf("nb[%d] = ", i)));
+        cesdi.node_site[i] =
+            read_required_metadata_int(lines, ssprintf("s[%d]", i));
+        cesdi.block_site[i] =
+            read_required_metadata_int(lines, ssprintf("b[%d]", i));
+        const Int nb = read_required_metadata_int(lines, ssprintf("nb[%d]", i));
         Qassert(cesdi.node_site[i] > 0);
         Qassert(cesdi.block_site[i] > 0);
         Qassert(nb > 0);
         Qassert(cesdi.node_site[i] == nb * cesdi.block_site[i]);
       }
-      reads(cesdi.ls, info_get_prop(lines, ssprintf("s[4] = ")));
+      cesdi.ls = read_required_metadata_int(lines, "s[4]");
       Qassert(cesdi.ls > 0);
-      Int b5, nb5;
-      reads(b5, info_get_prop(lines, ssprintf("b[4] = ")));
-      reads(nb5, info_get_prop(lines, ssprintf("nb[4] = ")));
+      const Int b5 = read_required_metadata_int(lines, "b[4]");
+      const Int nb5 = read_required_metadata_int(lines, "nb[4]");
       Qassert(b5 == cesdi.ls);
       Qassert(nb5 == 1);
-      reads(cesdi.neig, info_get_prop(lines, "neig = "));
+      cesdi.neig = read_required_metadata_int(lines, "neig");
       Qassert(cesdi.neig >= 0);
-      reads(cesdi.nkeep, info_get_prop(lines, "nkeep = "));
+      cesdi.nkeep = read_required_metadata_int(lines, "nkeep");
       Qassert(cesdi.nkeep >= 0);
-      reads(cesdi.nkeep_single, info_get_prop(lines, "nkeep_single = "));
+      cesdi.nkeep_single = read_required_metadata_int(lines, "nkeep_single");
       Qassert(cesdi.nkeep_single >= 0);
       Qassert(cesdi.nkeep_single <= cesdi.nkeep);
-      Int blocks;
-      reads(blocks, info_get_prop(lines, "blocks = "));
+      const Int blocks = read_required_metadata_int(lines, "blocks");
       Qassert(blocks == volume(cesdi.node_site / cesdi.block_site));
-      reads(cesdi.FP16_COEF_EXP_SHARE_FLOATS,
-            info_get_prop(lines, "FP16_COEF_EXP_SHARE_FLOATS = "));
+      cesdi.FP16_COEF_EXP_SHARE_FLOATS =
+          read_required_metadata_int(lines, "FP16_COEF_EXP_SHARE_FLOATS");
       Qassert(cesdi.FP16_COEF_EXP_SHARE_FLOATS > 0);
       for (Long idx = 0; true; ++idx) {
         const std::string value =
@@ -169,10 +209,8 @@ CompressedEigenSystemInfo read_compressed_eigen_system_info(
                                            show(cesdi.total_site).c_str()));
       }
       Qassert(volume(cesdi.total_site) == global_volume);
-      const std::string str_gs5 = info_get_prop(lines, ssprintf("gs[4] = "));
-      if (str_gs5 != "") {
-        Int gs5;
-        reads(gs5, str_gs5);
+      Int gs5 = 0;
+      if (read_optional_metadata_int(lines, "gs[4]", gs5)) {
         Qassert(cesdi.ls == gs5);
       }
     } catch (const std::exception& e) {

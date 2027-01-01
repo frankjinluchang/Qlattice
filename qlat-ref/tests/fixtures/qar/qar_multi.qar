@@ -1,0 +1,7 @@
+#!/usr/bin/env qar-glimpse
+
+QAR-FILE 4 6 20
+fn-a
+info-a
+first-record-payload
+

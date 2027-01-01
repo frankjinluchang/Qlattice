@@ -1239,22 +1239,36 @@ def _make_gauge_field_header(total_site, link_trace, plaq, checksum, crc32, beta
     return "\n".join(lines) + "\n"
 
 def _read_gauge_field_header(path):
-    """Return the parsed NERSC header of a ``4D_SU3_GAUGE`` file (helper)."""
+    """Return the parsed NERSC header of a gauge-field file (helper)."""
     with open(path, "rb") as f:
-        raw = f.read(4096)
-    if not raw.startswith(b"BEGIN_HEADER\n"):
-        raise OSError(f"qlat_ref: not a NERSC gauge field file: '{path}'")
-    end = raw.find(b"END_HEADER\n")
-    if end < 0:
-        raise OSError(f"qlat_ref: truncated NERSC header in '{path}'")
-    header_text = raw[: end + len(b"END_HEADER\n")].decode("ascii")
+        first_line = f.readline()
+        if first_line != b"BEGIN_HEADER\n":
+            raise OSError(f"qlat_ref: not a NERSC gauge field file: '{path}'")
+        lines = [first_line]
+        offset = f.tell()
+        while True:
+            line = f.readline()
+            if line == b"":
+                raise OSError(f"qlat_ref: truncated NERSC header in '{path}'")
+            lines.append(line)
+            offset = f.tell()
+            if line == b"END_HEADER\n":
+                break
+    header_text = b"".join(lines).decode("ascii")
     header = {}
     for line in header_text.splitlines():
         if " = " in line:
             key, val = line.split(" = ", 1)
             header[key.strip()] = val.strip()
-    n_bytes = end + len(b"END_HEADER\n")
-    return header, n_bytes
+    return header, offset
+
+def _parse_nersc_crc32(token, key, path):
+    text_token = token.strip()
+    if len(text_token) != 8 or any(
+        c not in "0123456789abcdefABCDEF" for c in text_token
+    ):
+        raise ValueError(f"qlat_ref: '{path}': malformed NERSC {key} token {token!r}")
+    return int(text_token, 16)
 
 def _save_gauge_field_nersc(gf, path):
     """
@@ -1277,73 +1291,116 @@ def _save_gauge_field_nersc(gf, path):
     plaq = _get_avg_plaq(arr)
     link_trace = _get_avg_link_trace(arr)
     data_big_endian = data.astype(data.dtype.newbyteorder(">"), copy=True)
-    crc32 = _get_crc32(np.ascontiguousarray(data_big_endian).tobytes())
+    payload = np.ascontiguousarray(data_big_endian).tobytes()
+    crc32 = _get_crc32(payload)
     header = _make_gauge_field_header(
         geo.total_site.to_tuple(), link_trace, plaq, checksum, crc32, 0.0
     )
     tmp_path = path + ".partial"
     with open(tmp_path, "wb") as f:
         f.write(header.encode("ascii"))
-        f.write(np.ascontiguousarray(data_big_endian).tobytes())
+        f.write(payload)
     import os
     #
     os.replace(tmp_path, path)
-    return os.path.getsize(path)
+    return len(payload)
 
 def _load_gauge_field_nersc(gf, path):
     """
     Read a NERSC ``4D_SU3_GAUGE`` file into ``gf`` (internal helper).\n
-    The third row of every link is **rebuilt** with the Gram-Schmidt
-    ``unitarize``, exactly as qlat's ``load_gauge_field`` does, so the format
-    is lossy for non-unitary input; a ``CHECKSUM``/``CRC32HASH`` mismatch
-    raises with qlat's warning text.\n
+    ``4D_SU3_GAUGE`` stores two rows per link and the third row is rebuilt
+    with the Gram-Schmidt ``unitarize``; ``4D_SU3_GAUGE_3x3`` stores all
+    three rows and is copied without unitarization.  ``FLOATING_POINT`` may
+    be ``IEEE64BIG`` or ``IEEE64LITTLE``.  A missing file or a payload that
+    cannot be read in full clears the target and returns ``0``; trailing
+    bytes after the declared payload are ignored.  A near-complete
+    truncation is rejected strictly instead of loading shifted data, and a
+    ``CHECKSUM``/``CRC32HASH`` mismatch raises with qlat's warning text.\n
     .. note:: qlat only *warns* on a checksum mismatch and keeps going;
        ``qlat_ref`` raises ``IOError``, which is the behavior a reference
        implementation should have when the data is corrupt.
     """
     import os
     #
+    if not os.path.exists(path):
+        gf._reinit_from_geo(None)
+        return 0
     if not os.path.isfile(path):
-        raise OSError(f"qlat_ref: gauge field file does not exist: '{path}'")
+        raise ValueError(
+            f"qlat_ref: NERSC gauge field path is not a regular file: '{path}'"
+        )
     header, offset = _read_gauge_field_header(path)
-    total_site = tuple(int(header[f"DIMENSION_{i + 1}"]) for i in range(4))
-    geo = Geometry(Coordinate(total_site))
-    if gf.geo is None:
-        gf._reinit_from_geo(geo, 4)
+    datatype = header.get("DATATYPE", "")
+    if datatype == "4D_SU3_GAUGE":
+        n_complex = 6
+    elif datatype == "4D_SU3_GAUGE_3x3":
+        n_complex = 9
     else:
-        gf._reinit_from_geo(geo, 4)
+        raise ValueError(f"qlat_ref: '{path}': unsupported NERSC DATATYPE {datatype!r}")
+    floating_point = header.get("FLOATING_POINT", "")
+    if floating_point not in ("IEEE64BIG", "IEEE64LITTLE"):
+        raise ValueError(
+            "qlat_ref: "
+            f"'{path}': NERSC FLOATING_POINT must be 'IEEE64BIG' or "
+            f"'IEEE64LITTLE', got {floating_point!r}"
+        )
+    try:
+        total_site = tuple(int(header[f"DIMENSION_{i + 1}"]) for i in range(4))
+    except (KeyError, ValueError):
+        raise ValueError(
+            f"qlat_ref: '{path}': malformed NERSC DIMENSION fields"
+        ) from None
+    geo = Geometry(Coordinate(total_site))
     with open(path, "rb") as f:
         f.seek(offset)
         raw = f.read()
-    n_bytes = geo.local_volume * 4 * 6 * 16
-    if len(raw) != n_bytes:
+    n_bytes = geo.local_volume * 4 * n_complex * 16
+    file_size = offset + len(raw)
+    if file_size < n_bytes:
+        gf._reinit_from_geo(None)
+        return 0
+    if len(raw) < n_bytes:
         raise OSError(
             f"qlat_ref: gauge field file '{path}' has {len(raw)} data bytes,"
             f" expected {n_bytes}"
         )
-    data_big_endian = np.frombuffer(raw, dtype=np.dtype(">c16")).reshape(
-        geo.local_volume, 4, 6
+    payload = raw[:n_bytes]
+    stored_dtype = np.dtype(">c16" if floating_point == "IEEE64BIG" else "<c16")
+    data = (
+        np.frombuffer(payload, dtype=stored_dtype)
+        .astype(np.complex128)
+        .reshape(geo.local_volume, 4, n_complex)
     )
-    checksum = _get_simple_checksum(data_big_endian, is_big_endian=True)
-    crc32 = _get_crc32(raw)
-    if "CHECKSUM" in header and int(header["CHECKSUM"], 16) != checksum:
+    checksum = _get_simple_checksum(data)
+    crc32 = _get_crc32(payload)
+    if "CHECKSUM" in header:
+        hdr_checksum = _parse_nersc_crc32(header["CHECKSUM"], "CHECKSUM", path)
+    else:
+        hdr_checksum = None
+    if hdr_checksum is not None and hdr_checksum != checksum:
         raise OSError(
             f"qlat_ref: '{path}': CHECKSUM mismatch"
             f" (header {header['CHECKSUM']}, data {checksum:08x});"
             " the file is corrupt"
         )
-    if "CRC32HASH" in header and int(header["CRC32HASH"], 16) != crc32:
+    if "CRC32HASH" in header:
+        hdr_crc32 = _parse_nersc_crc32(header["CRC32HASH"], "CRC32HASH", path)
+    else:
+        hdr_crc32 = None
+    if hdr_crc32 is not None and hdr_crc32 != crc32:
         raise OSError(
             f"qlat_ref: '{path}': CRC32HASH mismatch"
             f" (header {header['CRC32HASH']}, data {crc32:08x});"
             " the file is corrupt"
         )
-    data = data_big_endian.astype(np.complex128)
     flat = np.zeros((geo.local_volume, 4, NC, NC), dtype=np.complex128)
-    flat[..., 0, :] = data[..., 0:3]
-    flat[..., 1, :] = data[..., 3:6]
-    flat[...] = get_unitarized(flat)
-    gf._arr[...] = flat
+    if n_complex == 6:
+        flat[..., 0, :] = data[..., 0:3]
+        flat[..., 1, :] = data[..., 3:6]
+        flat[...] = get_unitarized(flat)
+    else:
+        flat[...] = data.reshape(geo.local_volume, 4, NC, NC)
+    gf._apply_loaded(total_site, 4, flat)
     return n_bytes
 
 def _make_field_header(total_site, multiplicity, sizeof_m, crc32):

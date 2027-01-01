@@ -41,8 +41,12 @@ n_read = gt2.load_cps(path)     # payload byte count; geometry replaced from hea
 C++ implementation asserts this). Both `save_cps` and `load_cps` return the
 number of **payload** bytes processed, excluding the ASCII header. `load_cps`
 replaces the destination field, including its geometry, from the header; the
-target need not be preinitialized. If no payload can be read, `load_cps`
-returns `0` and leaves the target as an empty `Field`.
+target need not be preinitialized. When no payload bytes are read (a missing
+path, a header-only or short-payload file, or a short read), `load_cps`
+returns `0` and assigns an empty `Field` to the target. A load that fails by
+raising (an existing path with an unrecognized header such as an empty file or
+a directory, a malformed or missing `CHECKSUM`, an invalid `DATA_PER_SITE`, or
+an invalid `FLOATING_POINT`) leaves the target unchanged.
 
 ## Read/write status and selection
 
@@ -97,9 +101,9 @@ END_HEADER
 | `HDR_VERSION` | `GaugeTransformInfo::hdr_version`, default `1.0` | parsed into `GaugeTransformInfo`; not validated |
 | `STORAGE_FORMAT` | `GaugeTransformInfo::storage_format`, default `1.0` | parsed; not validated |
 | `DIMENSION_1` … `DIMENSION_4` | lattice extents from the field geometry | parsed; defines the loaded geometry |
-| `CHECKSUM` | 32-bit word sum, 8 uppercase hex digits (`show_crc32`, i.e. `%08X`) | parsed as hex; mismatch only warns |
-| `FLOATING_POINT` | `GaugeTransformInfo::floating_point`, default `IEEE64BIG` | parsed; must be `IEEE64BIG` or `IEEE64LITTLE` |
-| `DATA_PER_SITE` | `GaugeTransformInfo::data_per_site`, default `18` | must equal `18`; a $3 \times 3$ complex matrix has 9 complex values = 18 real components per site |
+| `CHECKSUM` | 32-bit word sum, 8 uppercase hex digits (`show_crc32`, i.e. `%08X`) | required; parsed by the strict `read_crc32` (exactly 8 hex digits either case, surrounding whitespace allowed); missing or malformed token raises `ValueError`; mismatch only warns |
+| `FLOATING_POINT` | `GaugeTransformInfo::floating_point`, default `IEEE64BIG` | parsed; must be present and `IEEE64BIG` or `IEEE64LITTLE` (a missing key is the empty string and is rejected) |
+| `DATA_PER_SITE` | `GaugeTransformInfo::data_per_site`, default `18` | must be present and equal `18` (a missing key reads as 0 and is rejected); a $3 \times 3$ complex matrix has 9 complex values = 18 real components per site |
 | `GF_TYPE` | `GaugeTransformInfo::gf_type`, default `COULOMB_T` | parsed; informational only |
 | `GF_ACCURACY` | `GaugeTransformInfo::gf_accuracy`, default `1e-14` | parsed; informational only; the reader also accepts the misspelled key `GF_ACCRUACY` as a fallback |
 | `END_HEADER` | fixed terminator, `END_HEADER\n` | ends the header scan |
@@ -116,7 +120,10 @@ field geometry and `simple_checksum` from the payload.
 The reader expects the header keys shown above. `HDR_VERSION`,
 `STORAGE_FORMAT`, `GF_TYPE` and `GF_ACCURACY` are metadata only and are never
 used to validate the payload. `DATA_PER_SITE` and `FLOATING_POINT` do affect
-loading and are checked.
+loading and are checked. For a recognized header all parsed keys are assigned
+directly from the header rather than merged with the `GaugeTransformInfo`
+defaults; in particular a missing `CHECKSUM`, `DATA_PER_SITE` or
+`FLOATING_POINT` line is rejected instead of falling back to the default.
 
 ## Payload
 
@@ -167,18 +174,33 @@ loader computes the read length as `local_bytes * get_num_node()`, where
 
 - `save_gauge_transform_cps` asserts that the input is initialized,
   `DataType.ColorMatrix`, and multiplicity 1.
-- `load_gauge_transform_cps` asserts `DATA_PER_SITE == 18`. A missing or
-  different value is not a recoverable warning.
+- `load_gauge_transform_cps` asserts `DATA_PER_SITE == 18`. A missing key
+  reads as 0; neither a missing nor a different value is a recoverable
+  warning.
+- `CHECKSUM` is required and is parsed by the shared strict CRC token reader:
+  exactly eight hexadecimal digits in either case, with optional surrounding
+  whitespace. A missing, empty, short, long, non-hex or trailing-text token
+  raises `ValueError` while the header is read, before the payload is loaded.
+  A well-formed mismatch emits a rank-0 warning and loading continues; the
+  field is not rejected. There is no CRC-32 validation.
 - `FLOATING_POINT` must be `IEEE64BIG` or `IEEE64LITTLE`; any other value
-  triggers an assertion after the payload read.
-- `CHECKSUM` mismatch emits a rank-0 warning and loading continues; the field
-  is not rejected. There is no CRC-32 validation.
-- A missing file, a short read, or an empty payload path returns `0` and
-  leaves the destination as an empty `Field`. The loader logs “failed to read
-  any content.”
-- The loader reads the final payload-sized byte range. Truncation is detected
-  by the short read; extra trailing bytes after the intended payload are not
-  caught by a file-size equality check.
+  triggers an assertion (`ValueError`) after the payload read. The reader
+  assigns the key unconditionally after recognizing `BEGIN_HEADER`, so a
+  missing key becomes the empty string and is rejected the same way.
+- When no payload bytes are read (a missing path, a header-only or
+  short-payload file, or a short read), the loader logs “failed to read any
+  content.”, returns `0`, and assigns an empty `Field` to the target.
+- An existing path without a recognized CPS header (a zero-length or otherwise
+  headerless file, or a directory) keeps the `GaugeTransformInfo` defaults,
+  whose `total_site` is zero; geometry setup fails with `ValueError`
+  (`new_size_node[3] > 0`) and the target is unchanged.
+- The loader obtains the final payload-sized byte range by seeking to
+  `file_size - payload_bytes`. If the file is at least payload-size bytes long,
+  the read is complete even when the intended payload lies elsewhere:
+  truncating the payload by fewer bytes than the header length, or appending
+  extra trailing bytes, shifts the bytes that are loaded and normally produces
+  a `CHECKSUM` warning. Only a file shorter than the payload range, or a short
+  read, returns `0` as described above.
 - `HDR_VERSION`, `STORAGE_FORMAT`, `GF_TYPE` and `GF_ACCURACY` are parsed but
   not validated; the loader does not compare them against the payload.
 - The independent pure-NumPy reference implementation in
@@ -205,6 +227,9 @@ loader computes the read length as `local_bytes * get_num_node()`, where
   `FLOATING_POINT`, `GF_TYPE` or `GF_ACCURACY`; C++ `GaugeTransformInfo` can
   set those header strings, but the writer's byte order remains big-endian as
   described above.
+- The writer emits `CHECKSUM` as eight uppercase hex digits (`%08X`); the
+  shared strict parser requires exactly eight hex digits, so legacy unpadded
+  `%X` values are rejected.
 
 ## Related pages and source references
 

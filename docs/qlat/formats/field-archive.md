@@ -72,8 +72,13 @@ fall back to a non-empty `new_size_node` argument, so an archive without
 
 Creating a fresh writer on an existing archive path is rejected. Appending
 (`is_append=True`) reuses the grid recorded in `geon-info.txt` (warning if the
-argument differs), truncates/repairs incomplete record tails, and extends the
-existing `index.qar` (`qlat/qlat/lib/fields-io.cpp:770-885`).
+argument differs), repairs an incomplete tail record by truncating each record
+file back to the end of the last complete record (warning when it truncates),
+and extends the existing `index.qar` (`qlat/qlat/lib/fields-io.cpp:770-885`).
+Arbitrary garbage appended after the last valid record is not repaired: the
+append's record scan fails with `ValueError` (`offset_start + pos ==
+offset_end`, from the QFile exact-extent check) rather than truncating the
+junk away.
 
 ## Record layout
 
@@ -94,8 +99,19 @@ The layout is written and read by `write` and `read_tag`
 (`qlat/qlat/lib/fields-io.cpp:323-414, 417-545`). All metadata integers are
 little-endian; there is no padding or alignment between fields. A record is
 not valid if `tag_len <= 0`, `nd != 4`, the grid does not match, or
-`data_len <= 0`. A `crc32` or truncation mismatch rejects the record
-(`read_data`, `qlat/qlat/lib/fields-io.cpp:550-584`).
+`data_len <= 0`. A `crc32` mismatch or a truncated payload rejects that record
+when it is loaded (`read_data`, `qlat/qlat/lib/fields-io.cpp:550-584`); it
+does not invalidate records already registered before it.
+
+A truncated tail and a garbage tail behave differently. If the last record
+file is truncated inside its final record's payload, the archive still opens
+and `reader.list()` includes the records before it; the truncated record's
+name is still registered from its intact header (with a `file_size not large
+enough` warning), but loading it raises `ValueError` from the exact-extent read
+check (`offset_start + pos == offset_end`). If a record header itself is cut
+off, the scan simply stops at the preceding complete record. Arbitrary bytes
+appended after the last valid record are not ignored: both opening the archive
+and appending to it fail with the same `ValueError` while scanning the tail.
 
 ### Dense `Field` payload
 
@@ -139,8 +155,26 @@ flag (`qlat/qlat/lib/field-raw-io.cpp:2180-2238`). On read:
   labels are not stored in the record.
 - Loading a sparse record into a `Field` decompresses the bitset to zeros at
   unselected sites. If the bitset selects no sites, the multiplicity cannot be
-  determined and loading as `Field` fails
-  (`qlat/qlat/lib/field-raw-io.cpp:2032-2100`).
+  determined and loading as `Field` fails with `ValueError`
+  `field_load: selected field record has no selected points; cannot determine
+  multiplicity` (`qlat/qlat/lib/field-raw-io.cpp:2078-2090`). This failure is
+  intentional; the old `code == 0` MPI broadcast assertion is gone.
+- In that empty-sparse case, loading into a `SelectedField` succeeds with an
+  empty selection. A receiver initialized with a positive multiplicity keeps
+  that multiplicity and its empty selection, with shape `(0, multiplicity)`; a
+  receiver with no selection or multiplicity becomes an uninitialized empty
+  `SelectedField` with the recovered empty selection attached, multiplicity 0,
+  and shape `(0, 0)`. A receiver selection containing any site is rejected
+  collectively with `field_load: selected field does not contain receiver
+  selection`. The pure-NumPy `qlat_ref` reader agrees on the empty-selection
+  shapes and multiplicity rules and on the nonempty-receiver rejection, but it
+  differs on geometry: an empty receiver selection built on a different
+  `total_site` is accepted by qlat (the empty branch checks only the
+  selected-site count, `qlat/qlat/lib/field-raw-io.cpp:2522-2526`) and rejected
+  by `qlat_ref` with `SelectedField.load: receiver selection total_site
+  mismatch`. Matching-geometry and nonempty-receiver cases agree; no data are
+  loaded in the divergent case. See the
+  [qlat_ref overview](../../qlat-ref/qlat_ref_overview.md#known-deviations-from-qlat).
 
 Archive `SelectedField` records are therefore self-contained with respect to
 selection, unlike the [local SelectedField file](selected-field.md).

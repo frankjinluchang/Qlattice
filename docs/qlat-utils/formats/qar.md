@@ -56,6 +56,10 @@ Environment variable `q_qar_multi_vol_max_size` controls the size of the each `q
 
 Volume 0 is the base `folder.qar`; volume `n` (n >= 1) is `folder.qar.vN`. A single file is never split across volumes.
 
+On read, volumes are discovered by trying volume 0, then `.v1`, `.v2`, ... and
+stopping at the first missing companion; a gap therefore hides later volumes
+(see [Reader tolerance and qlat-ref strictness](#reader-tolerance-and-qlat-ref-strictness)).
+
 ## Note
 
 1. Only store file names and content of files (allow record some info about the file in FILE-INFO).
@@ -289,3 +293,40 @@ folder2/file-c.txt
 ```
 
 This example corresponds to the `.qar` sample above. All entries belong to volume index `0`. The segment info values reference byte offsets into `qar-sample.qar`.
+
+## Reader tolerance and qlat-ref strictness
+
+The format has no end-of-archive marker or stored total size, and the
+`qlat_utils` reader (used by `qar list`, `qar cat`, `qar extract`, ...) is
+tolerant of some damage that a strict parser rejects:
+
+- **Trailing garbage.** The sequential scan stops with a warning at the first
+  position where a valid `QAR-FILE` header cannot be read, so bytes appended
+  after the last valid segment are skipped and the earlier files stay listable
+  and readable. `properly_truncate_qar_file(path)` scans each existing volume,
+  finds the end of the last valid segment, truncates the volume to that offset
+  (removing the trailing bytes) and returns the surviving file names; with
+  `is_only_check=True` it reports without truncating.
+- **Volume gap.** Discovery stops at the first missing `.vN` as described under
+  [Multiple volumes](#multiple-volumes), so listing silently returns only the
+  records from the contiguous prefix and any `.vN` beyond the gap is not seen.
+- **Stale index.** A well-formed `.qar.idx` whose entries do not match the
+  actual segments is not trusted: an entry whose offset disagrees with the
+  running scan is rejected with a warning, later entries are not installed, and
+  the reader falls back to scanning the volume from the last good offset.
+  `list` and `read_data` therefore still succeed. A structurally malformed
+  index is different: `parse_qar_index` reports an error and `QarFile::init`
+  asserts instead of ignoring it.
+
+The pure-NumPy [`qlat_ref`](../../qlat-ref/qlat_ref_overview.md) reader
+(`qlat_ref.qar.read_qar`) is deliberately stricter on these points: it raises
+`QarFormatError` for a malformed `QAR-FILE` header (including trailing garbage),
+for a missing companion volume in a volume set, and for a companion index that
+does not match the scanned records. `read_qar(..., use_index=False)` skips the
+index check (so a stale `.qar.idx` does not block reading) but not the
+archive-body checks. These strict-reader choices are documented in the
+`qlat_ref.qar` module docstring and belong with the other known deviations in
+the qlat-ref documentation
+([qlat_ref overview](../../qlat-ref/qlat_ref_overview.md), "Known Deviations
+from qlat"); this page records the qlat_utils tolerance and only the contrast
+needed to read its own format.

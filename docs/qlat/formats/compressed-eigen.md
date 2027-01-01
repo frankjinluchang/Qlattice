@@ -142,13 +142,25 @@ gs[4] = <ls>
 | `nkeep_single` | number of basis vectors and coefficients stored as single precision; `nkeep_fp16 = nkeep - nkeep_single` are FP16 |
 | `blocks` | number of blocks per node, `volume(node_block)` (equivalently `volume(node_site / block_site)`) |
 | `FP16_COEF_EXP_SHARE_FLOATS` | number of FP16 float samples sharing one exponent in coefficient records; must be positive |
-| `crc32[i]` | CRC-32 of node file `i`, eight hex digits (writer uses uppercase) |
+| `crc32[i]` | CRC-32 of node file `i`, exactly eight hex digits (upper- or lower-case accepted on input; writer uses uppercase) |
 | `gs[0..3]` | `total_site`: global lattice size in each direction |
-| `gs[4]` | must equal `ls` when present |
+| `gs[4]` | optional; when present it must parse as an integer equal to `ls` (a blank or non-numeric value is rejected) |
 
-The metadata reader runs on rank 0 and broadcasts the parsed values. It
-requires all of `s`, `b`, `nb`, `neig`, `nkeep`, `nkeep_single`, `blocks` and
-`FP16_COEF_EXP_SHARE_FLOATS`, and enforces:
+The metadata reader runs on rank 0 and broadcasts either the parsed values or
+the rank-0 error text. It requires every one of `s[0..4]`, `b[0..4]`,
+`nb[0..4]`, `neig`, `nkeep`, `nkeep_single`, `blocks` and
+`FP16_COEF_EXP_SHARE_FLOATS`, looking each up by the exact line prefix
+`key = ` (matching starts at the beginning of the line). Keys may appear in any
+order, the first occurrence of a duplicated key wins, and unknown lines are
+ignored. The intended value grammar is a plain decimal integer, which is what
+the writer emits. A missing required line raises `ValueError` whose message
+contains `missing required metadata key '<key>'` (wrapped with the
+`malformed compressed-eigen metadata:` prefix); a present blank or non-numeric
+required value raises one containing
+`invalid integer value for required metadata key '<key>': '<value>'`. The
+rank-0 exception is broadcast, so every rank raises the same `ValueError`.
+
+For successfully parsed values, the reader enforces:
 
 - `node_site[i] > 0`, `block_site[i] > 0`, `nb[i] > 0`, and
   `node_site[i] = nb[i] * block_site[i]` for `i = 0..3`;
@@ -157,28 +169,71 @@ requires all of `s`, `b`, `nb`, `neig`, `nkeep`, `nkeep_single`, `blocks` and
   `nkeep_single <= nkeep`;
 - `blocks = volume(node_site / block_site)`;
 - `FP16_COEF_EXP_SHARE_FLOATS > 0`;
-- after deriving the total grid, `total_site` is divisible by `node_site` (and
-  therefore `total_node = total_site / node_site` is integral), and
+- after the total grid has been derived, the rank-0 reader requires
   `volume(total_site) = ncrcs * volume(node_site)`, where `ncrcs` is the number
-  of `crc32` entries read.
+  of CRC entries it read; the later `populate_eigen_system_info` consistency
+  code then requires `total_site = total_node * node_site` with
+  `total_node = total_site / node_site` (so `total_site` is divisible by
+  `node_site`), `total_site = total_block * block_site`, and
+  `crcs.size() = volume(total_node)`.
 
-Parsing errors and failed checks in the rank-0 metadata reader are rethrown as
-`ValueError` with the prefix
-`malformed compressed-eigen metadata:`. Subsequent consistency assertions on
-the derived grid also raise `ValueError`.
+Integer values are extracted with `std::istringstream >>` (the shared `reads`
+helper is used for the optional `gs[0..3]` lines), which consumes a numeric
+prefix and does not require the whole value to be consumed: for example,
+`s[0] = 2junk` and `s[0] = 2.0` both read as `2`. The dense-info struct is
+zero-initialized before parsing, but every required key is fetched explicitly,
+so no accepted metadata path depends on those initial values. The intended
+grammar is still plain decimal integers; qlat does not enforce the complete
+token. The optional `gs[4]` line similarly accepts a numeric prefix when
+present, but rejects a blank or non-numeric value (below).
 
-The CRC entries are read consecutively (`crc32[0]`, `crc32[1]`, ...) until the
-first missing index. Missing entries are filled with zero up to
-`volume(total_site / node_site)`. The writer always emits one entry for every
-node, in ascending node-index order. Each value is parsed as hexadecimal, so
-upper- and lower-case hex digits are accepted on input; the canonical writer
-output is uppercase.
+Parsing errors and failed checks in the rank-0 metadata reader, including
+missing required keys and invalid integer values, are broadcast and rethrown
+as `ValueError` with the prefix `malformed compressed-eigen metadata:`; the
+outer message includes the rank-0 text (for example
+`malformed compressed-eigen metadata: ValueError: missing required metadata
+key 's[0]'`). Subsequent consistency assertions on the derived grid also raise
+`ValueError`; they are not wrapped with that metadata prefix.
+
+The `crc32` entries are read consecutively from `crc32[0]`; the scan stops at
+the first index whose key is absent or whose value is the empty string. A gap
+ends the list, so any later `crc32` keys are ignored. An explicitly blank value
+(zero characters after the prefix) is therefore treated as the end of the list
+rather than as a token; with a nonzero `gs` grid this makes the count too small
+and fails the volume check, while with absent or all-zero `gs` it enters the
+count-based grid guess below. A whitespace-only value is not empty and is
+passed to the parser. Every value that reaches the shared `read_crc32` helper
+must be exactly eight hexadecimal digits (upper- or lower-case, with optional
+surrounding whitespace; no `0x` prefix and no trailing text). Any other
+non-empty value raises `std::invalid_argument`, which the metadata reader wraps
+as `ValueError: malformed compressed-eigen metadata: ...`. Legacy unpadded CRC
+tokens (for example a seven-digit `%X` value) are therefore rejected. The
+writer emits one entry for every node, in ascending node-index order, as
+uppercase `%08X`.
+
+For any archive accepted by `load`, the requirement is exactly one `crc32`
+entry per archive node. The rank-0 check
+`volume(total_site) = ncrcs * volume(node_site)` fixes `ncrcs` once
+`total_site` is known, and the later consistency assertions require
+`total_site` to be divisible by `node_site` and
+`crcs.size() = volume(total_node)`. The reader's
+`crcs.resize(volume(total_site / node_site))` can therefore change the size
+only for a `total_site` that fails the later divisibility assertion; it never
+fills missing entries of an accepted archive. When `gs[0..3]` are absent or
+all zero, `total_site` is instead derived from `ncrcs` below, so the entries
+are again one per node of the derived grid. qlat-ref reaches its own zero-fill
+only after enforcing the same volume equality and rejecting
+`ncrcs > total_node`; that fill is likewise a no-op.
 
 ### Legacy `gs` handling
 
-`gs[0..3]` are not required by the reader. If `total_site` is absent, the
-reader sets `global_volume = ncrcs * volume(node_site)` and guesses
-`total_site` by checking the following candidate volumes, in this order:
+`gs[0..3]` are not required by the reader. It starts `total_site` at zero and
+reads each `gs[i]` that is present with the numeric-prefix `reads` extraction;
+a present value with no numeric prefix leaves that component at zero. If the
+resulting `total_site` is still all zero (because `gs[0..3]` are absent, or
+because the present lines set every component to zero), the reader sets
+`global_volume = ncrcs * volume(node_site)` and guesses `total_site` by matching
+`global_volume` against the following candidate volumes, in this order:
 
 1. `(64, 64, 64, 128)`
 2. `(48, 48, 48, 96)`
@@ -187,10 +242,32 @@ reader sets `global_volume = ncrcs * volume(node_site)` and guesses
 5. `(32, 32, 32, 64)`
 6. `(16, 16, 16, 32)`
 
-If none matches, it falls back to `total_site = node_site` with
-`total_site[3]` multiplied by `ncrcs`, then requires
-`volume(total_site) = global_volume`. `gs[4]`, if present, must equal `ls`.
-Archives written by the current writer always include all five `gs` lines.
+The match is by volume only, not component-wise divisibility. If none matches,
+the reader falls back to `total_site = node_site` with `total_site[3]`
+multiplied by `ncrcs`, then requires `volume(total_site) = global_volume`. After
+the broadcast, the consistency assertions require `total_site` to be divisible
+by `node_site` and `crcs.size() = volume(total_site / node_site)`.
+
+qlat does not require `gs[0..3]` to be either all present or all absent: a
+partial set is used as parsed, with the missing components left at zero.
+Because an all-zero coordinate takes the guess path, an explicitly all-zero
+`gs` behaves like a missing `gs`. qlat does not itself require `total_site`
+components to be positive, and a partial or non-positive set normally fails
+the volume, divisibility, or node-grid checks rather than being rejected by an
+all-or-none rule.
+
+`gs[4]` is optional. When present it must parse as an integer equal to `ls`; a
+present blank or non-numeric value is rejected with
+`invalid integer value for metadata key 'gs[4]': '<value>'`. The current writer
+always writes all five `gs` lines. qlat-ref is stricter in validation: it
+accepts only complete integer tokens, requires `gs[0..3]` to be all present or
+all absent, rejects all-zero or partial `gs`, requires positive `total_site`
+components divisible by `node_site`, and requires a positive total-node count.
+Both readers require the fixed metadata keys explicitly and use the same
+candidate list and fallback. These reference strictness differences are
+collected in the
+[qlat_ref overview](../../qlat-ref/qlat_ref_overview.md) under "Known
+Deviations from qlat".
 
 ## `eigen-values.txt`
 
@@ -243,10 +320,11 @@ Let:
 - `nkeep_fp16 = nkeep - nkeep_single`.
 
 The per-block record has one block-level geometry with `node_block` cells.
-`block_vol_eo = volume(block_site) / 2` is the number of even-odd sites per
-block. The following sizes are all in bytes; `fp_16_size(f, nsc)` is the byte
-size of `f` FP16-encoded 32-bit float samples with `nsc` samples per exponent
-group:
+`block_vol_eo = volume(block_site) / 2` uses integer division and is the number
+of even-odd sites per block; the loader does not require `volume(block_site)`
+to be even, nor `block_vol_eo` to be positive. The following sizes are all in
+bytes; `fp_16_size(f, nsc)` is the byte size of `f` FP16-encoded 32-bit float
+samples with `nsc` samples per exponent group:
 
 ```text
 fp_16_size(f, nsc) = (f + f // nsc) * 2
@@ -271,10 +349,19 @@ half-vector record; `bases_offset_single`, `bases_offset_fp16`,
 `coefs_offset` and `end_offset` are offsets or extents within one block's raw
 record, not within the node file. The C++ container is a `FieldT<Char>` on the
 block geometry with node grid `total_node`, local sites `node_block` (one site
-per block) and multiplicity `end_offset`. The coefficient decoder requires
-`2 * nkeep_fp16` to be divisible by `FP16_COEF_EXP_SHARE_FLOATS`; the basis
-group size 24 is fixed. `nkeep_single` may be zero or equal to `nkeep`, in
-which case the corresponding FP16 or single-precision region is empty.
+per block) and multiplicity `end_offset`. `nkeep_single` may be zero or equal
+to `nkeep`, in which case the corresponding FP16 or single-precision region is
+empty. `fp_16_size` uses integer division, so it defines a byte size for any
+sample/group-size pair. The metadata loader checks only
+`FP16_COEF_EXP_SHARE_FLOATS > 0`; it does not validate that `2 * nkeep_fp16` is
+divisible by `FP16_COEF_EXP_SHARE_FLOATS` or any other FP16 group-size
+relationship. The coefficient decoder's `read_floats_fp16` asserts
+`n % nsc == 0` with `n = 2 * nkeep_fp16` and
+`nsc = FP16_COEF_EXP_SHARE_FLOATS`, but that assertion runs when eigenvectors
+are decoded, not during `load` of the opaque archive. Both qlat and qlat-ref
+accept an archive whose node-file size matches the computed `fp_16_size`
+formula even when decoding those eigenvectors would later fail the divisibility
+assertion. The basis group size 24 is fixed.
 
 For the minimal fixture used by the tests (`node_site = block_site =
 (2, 2, 2, 2)`, `ls = 1`, `neig = nkeep = nkeep_single = 1`, `blocks = 1`,
@@ -453,12 +540,16 @@ Use a fresh destination when a clean complete archive is required.
 
 Compatibility notes:
 
-- `metadata.txt` has no version field. Unknown extra lines are ignored by the
-  key-based reader.
-- Legacy archives without `gs[0..3]` are accepted when the guessed
-  `total_site` (see above) matches the node count and node size. Saving such
-  an archive writes the canonical metadata with `gs` lines.
-- `gs[4]` is optional and, when present, must equal `ls`.
+- `metadata.txt` has no version field. The key lookup requires the exact
+  `key = ` prefix at the start of a line; unknown extra lines are ignored and,
+  for a duplicated key, the first occurrence is used.
+- Legacy archives without `gs[0..3]`, or with an all-zero `gs[0..3]`, are
+  accepted when the guessed `total_site` (see [Legacy `gs` handling]
+  (#legacy-gs-handling)) matches the node count and node size. Saving such an
+  archive writes canonical metadata with all `gs` lines.
+- `gs[4]` is optional; when present it must parse as an integer equal to `ls`,
+  and a present blank or non-numeric value is rejected. The writer always
+  emits it.
 - The node layout is encoded entirely by `s[]`, `b[]`, `nb[]` and the CRC
   count; the node file count is `volume(total_site / node_site)`. The public
   class cannot load an archive on a different node grid and cannot save a
@@ -474,6 +565,18 @@ Compatibility notes:
   rejected. A `metadata.txt` mismatch discovered by `load` raises
   `ValueError`; `load` does not repair or rewrite the input archive.
 
+The pure-NumPy `qlat_ref.compressed_eigen` loader reads the same canonical
+layout and uses the same six candidate grids and fallback. It requires the same
+fixed metadata keys explicitly, but its metadata parser is deliberately
+stricter than qlat's: it accepts only complete integer tokens, requires
+`gs[0..3]` to be all present or all absent, and requires a positive `total_site`
+divisible by `node_site` and a positive total-node count (so it rejects
+all-zero `gs`). For present CRC tokens it applies the same eight-hex-digit
+rule. It shares qlat's lack of FP16 divisibility/group-size validation while
+loading. These are known deviations of the reference implementation; see the
+[qlat_ref overview](../../qlat-ref/qlat_ref_overview.md) "Known Deviations from
+qlat" and the `qlat_ref.compressed_eigen` docstring.
+
 ## Related pages and source references
 
 - [qlat formats](../formats.md) — format summary and links to the field and
@@ -487,11 +590,15 @@ Compatibility notes:
   `CompressedEigenSystemData` class.
 - `qlat/qlat/lib/commpressed-eigen-io.cpp` — metadata/eigenvalue
   reading/writing, block and node file layout, FP16 decoding and CRC logic.
+- `qlat-utils/qlat_utils/include/qlat-utils/show.h` — shared `reads` and
+  strict `read_crc32` parsing helpers used by the metadata reader.
 - `qlat/qlat/include/qlat/field-archive.h` — node-directory naming
   (`DATA_READ_WRITE_NUMBER_OF_DIRECTORIES = 32` and
   `compute_dist_file_dir_id`).
 - `qlat/qlat/fields_io.py`, `qlat/qlat/fields_io_core.pyx`,
   `qlat/qlat/fields_io_core.pxd` — Python handle, path validation and Cython
   bindings.
+- `qlat-ref/qlat_ref/compressed_eigen.py` — pure-Python reference loader and
+  writer; its module docstring lists known deviations from qlat.
 - `qlat/tests/test_compressed_eigen.py` — public API, archive round-trip and
   error tests at one and two ranks.

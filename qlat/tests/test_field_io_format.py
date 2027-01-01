@@ -177,12 +177,101 @@ def make_selected_field(entry):
         multiplicity=entry["multiplicity"],
     )
 
+def sync_node():
+    """Synchronize all ranks before a direct filesystem observation."""
+    q.get_comm().Barrier()
+
+def _site_flat_index(coord, total_site):
+    x, y, z, t = (int(v) for v in coord)
+    lx, ly, lz, _ = (int(v) for v in total_site)
+    return x + lx * (y + ly * (z + lz * t))
+
+def _local_to_global_site(geo, local_index):
+    coord = geo.g_coordinate_from_index(int(local_index)).to_list()
+    return _site_flat_index(coord, geo.total_site.to_list())
+
+def _global_selected_order(fsel):
+    """Return the sorted global site indices of the collective selection."""
+    geo = fsel.geo
+    total_volume = int(np.prod([int(v) for v in geo.total_site.to_list()]))
+    mask = np.zeros(total_volume, dtype=np.int64)
+    for local_index in fsel.indices:
+        mask[_local_to_global_site(geo, local_index)] = 1
+    mask = np.asarray(q.glb_sum(mask))
+    return np.nonzero(mask > 0)[0]
+
+def _gather_dense_site_major(obj, arr):
+    geo = obj.geo
+    total_site = [int(v) for v in geo.total_site.to_list()]
+    total_volume = int(np.prod(total_site))
+    out = np.zeros((total_volume,) + arr.shape[1:], dtype=arr.dtype)
+    for local_index in range(arr.shape[0]):
+        out[_local_to_global_site(geo, local_index)] = arr[local_index]
+    return np.asarray(q.glb_sum(out))
+
+def _gather_selected_site_major(sf, arr):
+    geo = sf.geo
+    total_site = [int(v) for v in geo.total_site.to_list()]
+    total_volume = int(np.prod(total_site))
+    indices = sf.fsel.indices
+    if len(indices) != arr.shape[0]:
+        raise AssertionError(
+            f"selected array shape {arr.shape} does not match fsel {len(indices)}"
+        )
+    out = np.zeros((total_volume,) + arr.shape[1:], dtype=arr.dtype)
+    mask = np.zeros(total_volume, dtype=np.int64)
+    for row, local_index in enumerate(indices):
+        site = _local_to_global_site(geo, int(local_index))
+        out[site] = arr[row]
+        mask[site] = 1
+    out = np.asarray(q.glb_sum(out))
+    mask = np.asarray(q.glb_sum(mask))
+    return out[np.nonzero(mask > 0)[0]]
+
+def gathered_values(obj):
+    """Return a field/selected-field array in its global site-major order."""
+    arr = np.asarray(obj)
+    if q.get_num_node() == 1:
+        return arr
+    if isinstance(obj, q.SelectedField):
+        return _gather_selected_site_major(obj, arr)
+    return _gather_dense_site_major(obj, arr)
+
+def collective_selected_points_bytes(sp):
+    """Return the payload of SelectedPoints.to_bytes() on every rank."""
+    content = sp.to_bytes()
+    if q.get_num_node() == 1:
+        return content
+    root_content = content if q.get_id_node() == 0 else None
+    return q.get_comm().bcast(root_content, root=0)
+
 def fill_object(obj, entry):
     arr = np.asarray(obj)
     expected = expected_values(entry)
-    if arr.shape != expected.shape:
+    if q.get_num_node() == 1:
+        if arr.shape != expected.shape:
+            raise AssertionError(f"fill shape {arr.shape} != {expected.shape}")
+        arr[...] = expected
+        return
+    if isinstance(obj, q.SelectedField):
+        # Selection ownership can concentrate all points on one rank, so the
+        # collective order must be computed on every rank even when one rank's
+        # local array already has the full manifest shape.
+        order = _global_selected_order(obj.fsel)
+        if expected.shape[0] != len(order) or expected.shape[1:] != arr.shape[1:]:
+            raise AssertionError(f"fill shape {arr.shape} != {expected.shape}")
+        row_of_site = {int(site): row for row, site in enumerate(order)}
+        for row, local_index in enumerate(obj.fsel.indices):
+            site = _local_to_global_site(obj.geo, int(local_index))
+            arr[row] = expected[row_of_site[site]]
+        return
+    geo = obj.geo
+    total_site = [int(v) for v in geo.total_site.to_list()]
+    total_volume = int(np.prod(total_site))
+    if expected.shape != (total_volume,) + arr.shape[1:]:
         raise AssertionError(f"fill shape {arr.shape} != {expected.shape}")
-    arr[...] = expected
+    for local_index in range(arr.shape[0]):
+        arr[local_index] = expected[_local_to_global_site(geo, local_index)]
 
 def tree_hashes(path):
     root = Path(path)
@@ -202,6 +291,20 @@ def fixture_tree_hashes(rel_root):
         for p in sorted(root.rglob("*"))
         if p.is_file()
     }
+
+def collective_tmp_dir():
+    """Create one temp directory on rank 0 and share its path with all ranks."""
+    if q.get_id_node() == 0:
+        path = tempfile.mkdtemp(prefix="qlat-field-io-")
+    else:
+        path = None
+    return Path(q.get_comm().bcast(path, root=0))
+
+def cleanup_collective_tmp(path):
+    # Let every rank finish reading before rank 0 removes the shared directory.
+    q.get_comm().Barrier()
+    if q.get_id_node() == 0:
+        shutil.rmtree(path, ignore_errors=True)
 
 class FixtureIntegrityTest(unittest.TestCase):
     def test_manifest_file_hashes_and_sizes(self):
@@ -234,8 +337,8 @@ class FieldIoFormatTest(unittest.TestCase):
     def setUp(self):
         if not new_io_available():
             self.skipTest("new erased Field/SelectedField I/O API not integrated yet")
-        self.tmp = Path(tempfile.mkdtemp(prefix="qlat-field-io-"))
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.tmp = collective_tmp_dir()
+        self.addCleanup(cleanup_collective_tmp, str(self.tmp))
 
     # --- Field local -----------------------------------------------------
 
@@ -256,10 +359,11 @@ class FieldIoFormatTest(unittest.TestCase):
                 )
                 self.assertEqual(int(f.multiplicity), entry["multiplicity"])
                 np.testing.assert_array_equal(
-                    np.asarray(f), expected_loaded_values(entry)
+                    gathered_values(f), expected_loaded_values(entry)
                 )
                 out = self.tmp / (entry["id"] + ".out")
                 ret = f.save(out, **io_kwargs(entry["new_save"]))
+                sync_node()
                 self.assertIsInstance(ret, int)
                 self.assertEqual(sha256_file(out), entry["files"][0]["sha256"])
                 self.assertEqual(out.stat().st_size, entry["files"][0]["size"])
@@ -269,7 +373,7 @@ class FieldIoFormatTest(unittest.TestCase):
                     FIXTURES / entry["files"][0]["path"], **io_kwargs(entry["new_load"])
                 )
                 np.testing.assert_array_equal(
-                    np.asarray(f2), expected_loaded_values(entry)
+                    gathered_values(f2), expected_loaded_values(entry)
                 )
 
     def test_field_local_new_size_node_directory(self):
@@ -281,9 +385,10 @@ class FieldIoFormatTest(unittest.TestCase):
             FIXTURES / entry["files"][0]["path"], **io_kwargs(entry["new_load"])
         )
         self.assertIsInstance(ret, int)
-        np.testing.assert_array_equal(np.asarray(f), expected_values(entry))
+        np.testing.assert_array_equal(gathered_values(f), expected_values(entry))
         out = self.tmp / "nsn_out"
         f.save(out, **io_kwargs(entry["new_save"]))
+        sync_node()
         self.assertEqual(
             tree_hashes(out),
             fixture_tree_hashes(entry["files"][0]["path"].rsplit("/", 2)[0]),
@@ -309,10 +414,11 @@ class FieldIoFormatTest(unittest.TestCase):
                 self.assertEqual(sf.dtype, dtype_of(entry))
                 self.assertEqual(int(sf.multiplicity), entry["multiplicity"])
                 np.testing.assert_array_equal(
-                    np.asarray(sf), expected_loaded_values(entry)
+                    gathered_values(sf), expected_loaded_values(entry)
                 )
                 out = self.tmp / (entry["id"] + ".sfield")
                 sf.save(out, **io_kwargs(entry["new_save"]))
+                sync_node()
                 self.assertEqual(sha256_file(out), entry["files"][0]["sha256"])
 
     # --- SelectedPoints own format --------------------------------------
@@ -333,13 +439,14 @@ class FieldIoFormatTest(unittest.TestCase):
                 np.testing.assert_array_equal(np.asarray(sp), expected_values(entry))
                 out = self.tmp / (entry["id"] + ".lat")
                 sp.save(out)
+                sync_node()
                 self.assertEqual(sha256_file(out), entry["files"][0]["sha256"])
                 sp2 = q.SelectedPoints(
                     dtype_of(entry),
                     psel=make_psel(entry),
                     multiplicity=entry["multiplicity"],
                 )
-                sp2.from_bytes(sp.to_bytes())
+                sp2.from_bytes(collective_selected_points_bytes(sp))
                 np.testing.assert_array_equal(np.asarray(sp2), expected_values(entry))
         bytes_entries = [
             e
@@ -358,7 +465,7 @@ class FieldIoFormatTest(unittest.TestCase):
                 )
                 old_bytes = (FIXTURES / entry["files"][0]["path"]).read_bytes()
                 sp.load(FIXTURES / sp_entry["files"][0]["path"])
-                new_bytes = sp.to_bytes()
+                new_bytes = collective_selected_points_bytes(sp)
                 self.assertEqual(sha256_bytes(new_bytes), entry["files"][0]["sha256"])
                 sp2 = q.SelectedPoints(
                     dtype_of(sp_entry),
@@ -398,6 +505,7 @@ class FieldIoFormatTest(unittest.TestCase):
                 ld2 = sp.to_lat_data()
                 out = self.tmp / (entry["id"] + ".lat")
                 ld2.save(str(out))
+                sync_node()
                 self.assertEqual(sha256_file(out), sha256_file(lat_path))
                 self.assertEqual(sha256_bytes(ld2.save_str()), sha256_file(latstr_path))
 
@@ -442,6 +550,7 @@ class FieldIoFormatTest(unittest.TestCase):
                 obj.save(writer, field_name=fn, **kw)
         writer.flush()
         writer.close()
+        sync_node()
 
     def test_archive_read_old_and_write_identical(self):
         self.assertEqual(len(MANIFEST["archives"]), 2)
@@ -463,13 +572,13 @@ class FieldIoFormatTest(unittest.TestCase):
                             )
                             sf.load(sfr, field_name=fn, **io_kwargs(record["new_load"]))
                             np.testing.assert_array_equal(
-                                np.asarray(sf), expected_values(record)
+                                gathered_values(sf), expected_values(record)
                             )
                         else:
                             f = q.Field(getattr(q.DataType, record["dtype"]))
                             f.load(sfr, field_name=fn, **io_kwargs(record["new_load"]))
                             np.testing.assert_array_equal(
-                                np.asarray(f), expected_values(record)
+                                gathered_values(f), expected_values(record)
                             )
                         continue
                     if "selection" in record:
@@ -479,7 +588,7 @@ class FieldIoFormatTest(unittest.TestCase):
                         )
                         sf.load(sfr, field_name=fn, **io_kwargs(record["new_load"]))
                         np.testing.assert_array_equal(
-                            np.asarray(sf), expected_loaded_values(record)
+                            gathered_values(sf), expected_loaded_values(record)
                         )
                         self.assertIsNotNone(sf.fsel)
                         expected_fsel = make_fsel(record)
@@ -493,13 +602,13 @@ class FieldIoFormatTest(unittest.TestCase):
                         )
                         sf2.load(sfr, field_name=fn, **io_kwargs(record["new_load"]))
                         np.testing.assert_array_equal(
-                            np.asarray(sf2), expected_loaded_values(record)
+                            gathered_values(sf2), expected_loaded_values(record)
                         )
                     else:
                         f = q.Field(getattr(q.DataType, record["dtype"]))
                         f.load(sfr, field_name=fn, **io_kwargs(record["new_load"]))
                         np.testing.assert_array_equal(
-                            np.asarray(f), expected_loaded_values(record)
+                            gathered_values(f), expected_loaded_values(record)
                         )
                 sfr.close()
                 # read_raw must preserve old read_as_char type/sparse/byte behavior.
@@ -510,7 +619,7 @@ class FieldIoFormatTest(unittest.TestCase):
                     for fn, expected in archive["read_as_char_expected"].items():
                         obj = sfr.read_raw(fn)
                         self.assertEqual(type(obj).__name__, expected["class"])
-                        arr = np.asarray(obj)
+                        arr = gathered_values(obj)
                         self.assertEqual(arr.dtype.str, expected["numpy_dtype"])
                         self.assertEqual(list(arr.shape), expected["shape"])
                         self.assertEqual(
@@ -541,6 +650,7 @@ class FieldIoFormatTest(unittest.TestCase):
         fill_object(gf_save, entry)
         out = self.tmp / "gauge_field_nersc_save"
         gf_save.save_nersc(str(out))
+        sync_node()
         self.assertEqual(
             canonical_sha256_file(out),
             entry["files"][0]["canonical_sha256_ignoring_archive_date"],
@@ -556,7 +666,7 @@ class FieldIoFormatTest(unittest.TestCase):
         # toolchain's libgcc/libstdc++ (Nix and pip builds differ), not on qlat.
         gf = q.GaugeField(geo)
         gf.load_nersc(str(fixture))
-        arr = np.asarray(gf)
+        arr = gathered_values(gf)
         self.assertEqual(arr.shape, tuple(entry["old_loaded_values"]["shape"]))
         expected = expected_nersc_loaded_values(entry)
         np.testing.assert_allclose(arr, expected, rtol=1e-12, atol=1e-12)
@@ -567,6 +677,7 @@ class FieldIoFormatTest(unittest.TestCase):
         # with a tight tolerance instead of a fixed byte hash.
         out = self.tmp / "gauge_field_nersc"
         gf.save_nersc(str(out))
+        sync_node()
         saved_header, saved_payload = split_nersc_file(out.read_bytes())
         old_header, old_payload = split_nersc_file(loaded_fixture.read_bytes())
         self.assertEqual(
@@ -611,9 +722,10 @@ class FieldIoFormatTest(unittest.TestCase):
             q.Geometry(q.Coordinate(cps_entry["geometry"]["total_site"]))
         )
         gt.load_cps(str(FIXTURES / cps_entry["files"][0]["path"]))
-        np.testing.assert_array_equal(np.asarray(gt), expected_values(cps_entry))
+        np.testing.assert_array_equal(gathered_values(gt), expected_values(cps_entry))
         out = self.tmp / "gauge_transform_cps"
         gt.save_cps(str(out))
+        sync_node()
         self.assertEqual(sha256_file(out), cps_entry["files"][0]["sha256"])
         generic_entry = next(
             e for e in MANIFEST["fixtures"] if e["id"] == "gauge_transform_double"
@@ -625,9 +737,12 @@ class FieldIoFormatTest(unittest.TestCase):
             FIXTURES / generic_entry["files"][0]["path"],
             **io_kwargs(generic_entry["new_load"]),
         )
-        np.testing.assert_array_equal(np.asarray(gt2), expected_values(generic_entry))
+        np.testing.assert_array_equal(
+            gathered_values(gt2), expected_values(generic_entry)
+        )
         out = self.tmp / "gauge_transform_double"
         gt2.save(out, **io_kwargs(generic_entry["new_save"]))
+        sync_node()
         self.assertEqual(sha256_file(out), generic_entry["files"][0]["sha256"])
 
     # --- Error taxonomy / option compatibility --------------------------
@@ -689,6 +804,7 @@ class FieldIoFormatTest(unittest.TestCase):
             )
             self.assertGreater(n, 0)
             writer.flush()
+            sync_node()
             before = tree_hashes(self.tmp / "skip_archive")
             n2 = f.save(
                 writer,
@@ -699,6 +815,7 @@ class FieldIoFormatTest(unittest.TestCase):
             )
             self.assertEqual(n2, 0)
             writer.flush()
+            sync_node()
             self.assertEqual(tree_hashes(self.tmp / "skip_archive"), before)
         finally:
             writer.close()
@@ -716,6 +833,7 @@ class FieldIoFormatTest(unittest.TestCase):
                 arr[...] = vals.reshape(arr.shape)
                 out = self.tmp / (dtype_name + ".field")
                 f.save(out, precision=None, endian="native")
+                sync_node()
                 self.assertEqual(out.read_bytes()[:19], b"BEGIN_FIELD_HEADER\n")
                 self.assertNotIn(b"dtype", out.read_bytes()[:1024].lower())
                 f2 = q.Field(getattr(q.DataType, dtype_name))
@@ -737,6 +855,7 @@ class FieldIoFormatTest(unittest.TestCase):
                 )
                 sout = self.tmp / (dtype_name + ".sfield")
                 sf.save(sout, precision=None, endian="native")
+                sync_node()
                 self.assertNotIn(b"dtype", sout.read_bytes()[:1024].lower())
                 sf2 = q.SelectedField(
                     getattr(q.DataType, dtype_name), fsel=fsel, multiplicity=1
@@ -746,7 +865,8 @@ class FieldIoFormatTest(unittest.TestCase):
         # New generic I/O also supports these dtypes through shuffled archives;
         # no old archive baseline exists, so check new write/read round-trip.
         archive = self.tmp / "coord_archive"
-        writer = q.open_fields(str(archive), "w", q.Coordinate([1, 1, 1, 1]))
+        archive_grid = q.Coordinate(list(q.get_size_node().to_list()))
+        writer = q.open_fields(str(archive), "w", archive_grid)
         fsel = q.FieldSelection(make_psel({}))
         for dtype_name in ("Coordinate", "CoordinateD"):
             f = q.Field(getattr(q.DataType, dtype_name), geo=geo, multiplicity=1)
@@ -772,7 +892,8 @@ class FieldIoFormatTest(unittest.TestCase):
                 writer, field_name=dtype_name + "_sf", precision=None, endian="auto"
             )
         writer.close()
-        reader = q.open_fields(str(archive), "r", q.Coordinate([1, 1, 1, 1]))
+        sync_node()
+        reader = q.open_fields(str(archive), "r", archive_grid)
         for dtype_name in ("Coordinate", "CoordinateD"):
             f = q.Field(getattr(q.DataType, dtype_name))
             f.load(
@@ -816,7 +937,9 @@ class FieldIoFormatTest(unittest.TestCase):
             self.assertEqual(head.count(old_s), 1)
             head = head.replace(old_m, f"multiplicity = {new_mult}\n".encode(), 1)
             head = head.replace(old_s, f"sizeof(M) = {new_size}\n".encode(), 1)
-            path.write_bytes(head + data)
+            if q.get_id_node() == 0:
+                path.write_bytes(head + data)
+            sync_node()
             return data
         #
         # (a) old (multiplicity=1, sizeof(M)=64) -> new FieldM<RealD,8>
@@ -826,6 +949,7 @@ class FieldIoFormatTest(unittest.TestCase):
         arr[...] = np.arange(arr.size, dtype=np.float64).reshape(arr.shape)
         path = self.tmp / "synthetic-arr64.field"
         f.save(path, precision=None, endian="native")
+        sync_node()
         data = patch_header(path, 8, 8, 1, 64)
         f2 = q.Field(q.DataType.RealD, multiplicity=8)
         f2.load(path, precision=None, endian="native")
@@ -844,6 +968,7 @@ class FieldIoFormatTest(unittest.TestCase):
                 fm_arr[...] = (base + 0.5j * base).reshape(fm_arr.shape)
                 path = self.tmp / f"synthetic-cm-{m}.field"
                 fm.save(path, precision=None, endian="native")
+                sync_node()
                 data = patch_header(path, 2 * m, 144, m, 2 * 144)
                 fm2 = q.Field(q.DataType.ColorMatrix, multiplicity=2 * m)
                 fm2.load(path, precision=None, endian="native")
@@ -942,12 +1067,13 @@ class FieldIoFormatTest(unittest.TestCase):
                 )
                 out = self.tmp / (dtype_name + ".sp")
                 sp.save(out)
+                sync_node()
                 sp2 = q.SelectedPoints(
                     getattr(q.DataType, dtype_name), psel=psel, multiplicity=2
                 )
                 sp2.load(out)
                 np.testing.assert_array_equal(np.asarray(sp2), np.asarray(sp))
-                content = sp.to_bytes()
+                content = collective_selected_points_bytes(sp)
                 sp3 = q.SelectedPoints(
                     getattr(q.DataType, dtype_name), psel=psel, multiplicity=2
                 )

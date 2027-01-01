@@ -47,6 +47,7 @@ import qlat_ref as qr
 # same string everywhere, and the mapping exists so a future rename is one line.
 SHARED_FUNCTIONS = {
     "DataType": "DataType",
+    "CompressedEigenSystemData": "CompressedEigenSystemData",
     "Field": "Field",
     "FieldSelection": "FieldSelection",
     "LatData": "LatData",
@@ -131,6 +132,19 @@ SHARED_FUNCTIONS = {
 # reference implementation), so exporting them is an addition, not an invented
 # alias for something qlat already has.
 EXTRAS = {
+    "QAR_FORMAT_LINE": "public QAR format-line constant (qlat keeps QAR in qlat_utils.qar)",
+    "QAR_INDEX_FORMAT_LINE": "public QAR index format-line constant",
+    "QarFormatError": "public QAR format error type",
+    "QarIndexEntry": "public parsed QAR index entry record",
+    "QarSegment": "public QAR segment record (name/info/payload)",
+    "build_qar": "pure-Python QAR archive writer",
+    "build_qar_index": "pure-Python QAR index writer",
+    "parse_qar_bytes": "pure-Python QAR archive parser",
+    "parse_qar_index": "pure-Python QAR index parser",
+    "read_qar": "pure-Python QAR multi-volume reader",
+    "read_qar_index": "pure-Python QAR index file reader",
+    "write_qar": "pure-Python QAR archive file writer",
+    "write_qar_index": "pure-Python QAR index file writer",
     "LatDim": "the per-dimension LatData metadata record (qlat keeps it C++-side)",
     "get_dtype": "dtype lookup helper (dtype-str / numpy dtype -> DataType)",
     "lat_dim_number": "LatData dimension-count utility",
@@ -180,6 +194,7 @@ EXTRAS = {
 # top level (``qlat.hmc`` and ``qlat.mat`` do, ``qlat.rng`` does not), so the
 # modules are classified separately from the function extras.
 TOPIC_MODULES = {
+    "compressed_eigen": "public compressed-eigen archive reference module",
     "data_type": "topic split of the reference package",
     "field_io": "generic Field/SelectedField/PointsSelection/archive I/O",
     "lat_data": "LatData .lat codec and bridge",
@@ -194,6 +209,7 @@ TOPIC_MODULES = {
     "hmc_utils": "mirrors qlat.hmc_utils",
     "mat": "mirrors qlat.mat",
     "observables": "topic split of the reference package",
+    "qar": "public pure-Python QAR archive/index IO module",
     "rng": "mirrors qlat_utils.rng_state",
     "smear": "mirrors qlat.smear",
     "wilson_flow": "mirrors qlat.wilson_flow",
@@ -214,6 +230,10 @@ MODULE_EXTRAS = {
 # types are compared by presence; the method *signatures* are compared wherever
 # both sides are inspectable (see ``TestMethodSignatures``).
 TYPE_INTERFACES = {
+    "CompressedEigenSystemData": {
+        "methods": ("load", "save"),
+        "attributes": (),
+    },
     "Geometry": {
         "methods": (
             "coordinate_from_index",
@@ -379,6 +399,66 @@ TYPE_INTERFACES = {
 
 # Public members a qlat_ref type has that qlat's does not, with the reason.
 TYPE_EXTRAS = {
+    (
+        "CompressedEigenSystemData",
+        "block_site",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "blocks",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "crc32",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "eigen_values",
+    ): "read-only parsed compressed-eigen eigenvalue accessor",
+    (
+        "CompressedEigenSystemData",
+        "fp16_coef_exp_share_floats",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "ls",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "metadata",
+    ): "read-only parsed compressed-eigen metadata mapping",
+    (
+        "CompressedEigenSystemData",
+        "neig",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "nkeep",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "nkeep_fp16",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "nkeep_single",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "node_block",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "node_site",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "total_node",
+    ): "read-only parsed compressed-eigen metadata accessor",
+    (
+        "CompressedEigenSystemData",
+        "total_site",
+    ): "read-only parsed compressed-eigen metadata accessor",
     ("RngState", "newtype"): "C++ RngState::newtype is not exposed by qlat's binding",
     ("RngState", "reset"): "the C++ RngState::reset is not exposed by qlat's binding",
     (
@@ -536,7 +616,13 @@ class TestPublicSurface(unittest.TestCase):
     def test_all_is_sorted_and_unique(self):
         names = list(qr.__all__)
         self.assertEqual(len(names), len(set(names)), "duplicate names in __all__")
-        rest = [name for name in names if name != "NC"]
+        # RUF022 (checked by ./lint.py) puts CONSTANT_CASE names first, then
+        # the remaining names, with each group in plain sorted() order.
+        constants = [name for name in names if re.fullmatch(r"[A-Z][A-Z0-9_]*", name)]
+        rest = [name for name in names if name not in constants]
+        self.assertEqual(
+            constants, sorted(constants), "__all__ constants are not sorted"
+        )
         self.assertEqual(rest, sorted(rest), "__all__ is not sorted")
 
     def test_no_undeclared_public_names(self):

@@ -124,13 +124,28 @@ The writer emits the index with `%5ld` and each coordinate with `%3d`
 (`"%5ld    %3d %3d %3d %3d\n"`); the reader splits lines on whitespace and
 checks that the first field equals the row's zero-based index. It reads
 exactly the declared number of point rows; any trailing lines are ignored.
+
+The count and every required field of a point row must be a complete base-10
+integer token (surrounding whitespace is allowed). An empty file, a binary
+`.lati` stream renamed to `.txt`, a non-integer or negative count, a count
+larger than the available rows, a short or non-integer point row, and a row
+index mismatch all raise `ValueError`. Valid ASCII input with surrounding
+whitespace and trailing lines after the declared rows still loads. The
+`qlat_ref` reference reader applies strict count/row validation as well, but it
+is silent: qlat's `.txt` writer and reader emit old-format `qwarn` messages
+(noted below), while `qlat_ref` emits none. `qlat_ref` also range-checks each
+row coordinate as a signed 32-bit integer, while qlat parses coordinates into
+a 64-bit `Long` and narrows them to the `Coordinate` element type without an
+explicit range check. `qlat_ref` accepts a leading `+` on the count, index and
+coordinate tokens, while qlat's `std::from_chars` parser rejects it.
 The format stores neither `total_site` nor a distribution type, and its
 reader does not derive `total_site`; it constructs a `Global` selection with
 an unset `total_site`. A `geo` must therefore be supplied to the Python
 loader to make the selection usable.
 
 Writing `.txt` is still allowed but emits an old-format warning, as does
-reading it. The writer also requires `points_dist_type == Global`.
+reading it. The writer also requires `points_dist_type == Global`. The
+warning is qlat-only; `qlat_ref` does not emit it.
 
 ## Bytes, schema errors, and validation
 

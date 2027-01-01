@@ -107,7 +107,23 @@ struct CompressedEigenSystemInfo {
   //
   CompressedEigenSystemInfo() { init(); }
   //
-  void init() { initialized = false; }
+  void init()
+  {
+    initialized = false;
+    nkeep_fp16 = 0;
+    total_node = Coordinate();
+    total_block = Coordinate();
+    node_block = Coordinate();
+    total_site = Coordinate();
+    node_site = Coordinate();
+    block_site = Coordinate();
+    ls = 0;
+    neig = 0;
+    nkeep = 0;
+    nkeep_single = 0;
+    FP16_COEF_EXP_SHARE_FLOATS = 0;
+    crcs.clear();
+  }
 };
 
 struct CompressedEigenSystemDenseInfo {
@@ -119,6 +135,20 @@ struct CompressedEigenSystemDenseInfo {
   Int nkeep;
   Int nkeep_single;
   Int FP16_COEF_EXP_SHARE_FLOATS;
+  //
+  CompressedEigenSystemDenseInfo() { init(); }
+  //
+  void init()
+  {
+    total_site = Coordinate();
+    node_site = Coordinate();
+    block_site = Coordinate();
+    ls = 0;
+    neig = 0;
+    nkeep = 0;
+    nkeep_single = 0;
+    FP16_COEF_EXP_SHARE_FLOATS = 0;
+  }
 };
 
 CompressedEigenSystemInfo populate_eigen_system_info(

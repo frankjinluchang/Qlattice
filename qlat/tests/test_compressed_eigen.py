@@ -173,6 +173,12 @@ def _write_eigen_values_on_rank0(root, text):
             fp.write(text)
     q.get_comm().Barrier()
 
+def _write_metadata_on_rank0(root, text):
+    if q.get_id_node() == 0:
+        with open(os.path.join(root, "metadata.txt"), "w", encoding="ascii") as fp:
+            fp.write(text)
+    q.get_comm().Barrier()
+
 ### -------------------------------------------------------------------
 
 def setUpModule():
@@ -348,6 +354,137 @@ class TestCompressedEigenSystemData(unittest.TestCase):
             with self.subTest(metadata=case), self.assertRaises(ValueError):
                 q.CompressedEigenSystemData().load(input_dir)
             q.get_comm().Barrier()
+
+    def test_malformed_metadata_crc_tokens_raise_value_error(self):
+        directory = self._new_temp_dir()
+        input_dir = os.path.join(directory, "input")
+        _write_fixture(input_dir)
+        metadata_path = os.path.join(input_dir, "metadata.txt")
+        with open(metadata_path, "r", encoding="ascii") as fp:
+            valid = fp.read()
+        bad_tokens = {
+            "non-hex": "ZZZZZZZZ",
+            "too-short": "1234567",
+            "too-long": "012345678",
+            "trailing-garbage": "00000000 x",
+            "prefixed": "0x00000000",
+            "empty": "",
+        }
+        for label, token in bad_tokens.items():
+            if q.get_id_node() == 0:
+                lines = valid.splitlines(True)
+                replaced = False
+                for idx, line in enumerate(lines):
+                    if line.startswith("crc32[0] = "):
+                        lines[idx] = f"crc32[0] = {token}\n"
+                        replaced = True
+                        break
+                self.assertTrue(replaced)
+                with open(metadata_path, "w", encoding="ascii") as fp:
+                    fp.write("".join(lines))
+            q.get_comm().Barrier()
+            with (
+                self.subTest(token=label),
+                self.assertRaisesRegex(
+                    ValueError, "malformed compressed-eigen metadata"
+                ),
+            ):
+                q.CompressedEigenSystemData().load(input_dir)
+            q.get_comm().Barrier()
+
+    def test_missing_metadata_coordinate_entries_raise_value_error(self):
+        directory = self._new_temp_dir()
+        input_dir = os.path.join(directory, "input")
+        _write_fixture(input_dir)
+        with open(os.path.join(input_dir, "metadata.txt"), "r", encoding="ascii") as fp:
+            valid = fp.read()
+        keys = [f"{name}[{i}]" for name in ("s", "b", "nb") for i in range(4)]
+        for key in keys:
+            prefix = f"{key} = "
+            lines = [
+                line for line in valid.splitlines(True) if not line.startswith(prefix)
+            ]
+            _write_metadata_on_rank0(input_dir, "".join(lines))
+            with (
+                self.subTest(key=key),
+                self.assertRaises(ValueError) as ctx,
+            ):
+                q.CompressedEigenSystemData().load(input_dir)
+            self.assertIn(
+                f"missing required metadata key '{key}'",
+                str(ctx.exception),
+            )
+            q.get_comm().Barrier()
+
+    def test_missing_metadata_scalar_and_local_keys_raise_value_error(self):
+        directory = self._new_temp_dir()
+        input_dir = os.path.join(directory, "input")
+        _write_fixture(input_dir)
+        with open(os.path.join(input_dir, "metadata.txt"), "r", encoding="ascii") as fp:
+            valid = fp.read()
+        keys = (
+            "s[4]",
+            "b[4]",
+            "nb[4]",
+            "neig",
+            "nkeep",
+            "nkeep_single",
+            "blocks",
+            "FP16_COEF_EXP_SHARE_FLOATS",
+        )
+        for key in keys:
+            prefix = f"{key} = "
+            lines = [
+                line for line in valid.splitlines(True) if not line.startswith(prefix)
+            ]
+            _write_metadata_on_rank0(input_dir, "".join(lines))
+            with (
+                self.subTest(key=key),
+                self.assertRaises(ValueError) as ctx,
+            ):
+                q.CompressedEigenSystemData().load(input_dir)
+            self.assertIn(
+                f"missing required metadata key '{key}'",
+                str(ctx.exception),
+            )
+            q.get_comm().Barrier()
+
+    def test_malformed_metadata_scalar_values_raise_value_error(self):
+        directory = self._new_temp_dir()
+        input_dir = os.path.join(directory, "input")
+        _write_fixture(input_dir)
+        with open(os.path.join(input_dir, "metadata.txt"), "r", encoding="ascii") as fp:
+            valid = fp.read()
+        keys = (
+            "s[4]",
+            "b[4]",
+            "nb[4]",
+            "neig",
+            "nkeep",
+            "nkeep_single",
+            "blocks",
+            "FP16_COEF_EXP_SHARE_FLOATS",
+            "gs[4]",
+        )
+        for key in keys:
+            prefix = f"{key} = "
+            for label, value in (("blank", ""), ("non-numeric", "not-a-number")):
+                lines = [
+                    f"{prefix}{value}\n" if line.startswith(prefix) else line
+                    for line in valid.splitlines(True)
+                ]
+                _write_metadata_on_rank0(input_dir, "".join(lines))
+                with (
+                    self.subTest(key=key, value=label),
+                    self.assertRaises(ValueError) as ctx,
+                ):
+                    q.CompressedEigenSystemData().load(input_dir)
+                self.assertIn(
+                    "malformed compressed-eigen metadata",
+                    str(ctx.exception),
+                )
+                self.assertIn("invalid integer value", str(ctx.exception))
+                q.get_comm().Barrier()
 
     def test_layout_mismatch_raises_value_error(self):
         directory = self._new_temp_dir()

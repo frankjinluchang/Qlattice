@@ -25,6 +25,7 @@ Documentation: ``docs/qlat-ref/qlat_ref_overview.md``\\n
 .. note:: Update the documentation when updating this source file.
 """
 
+import os
 import zlib
 
 import numpy as np
@@ -38,6 +39,18 @@ __all__ = [
     "load_lat_data",
     "save_lat_data",
 ]
+
+# The .lat parser and writer limits are shared with qlat_utils (see
+# docs/qlat-utils/formats/lat.md).  A signed C++ Long is 64 bits wide.
+_MAX_LONG = (1 << 63) - 1
+_MAX_UINT64 = (1 << 64) - 1
+_LAT_MAX_NDIM = 32
+_LAT_MAX_DIM_NAME_BYTES = 1024
+_LAT_MAX_LABEL_BYTES = 1024
+_LAT_MAX_LABELS_PER_DIM = 1000000
+_LAT_MAX_TOTAL_LABELS = 4000000
+_LAT_MAX_DIM_SIZE = 2147483647
+_LAT_MAX_HEADER_BYTES = 64 * 1024 * 1024
 
 # Single runtime metadata table for the seven scalar LatData kinds.  Only the
 # frozen header line and recommended extension are table data; the wire byte
@@ -129,6 +142,76 @@ def _dtype_from_name(name):
 
 def _canonical_dtype(dtype):
     return np.dtype(dtype.to_numpy())
+
+def _parse_uint_text(text, message):
+    """Parse a nonempty string of ASCII decimal digits as a uint64."""
+    if not text or any(c < "0" or c > "9" for c in text):
+        raise ValueError(message)
+    value = int(text)
+    if value > _MAX_UINT64:
+        raise ValueError(message)
+    return value
+
+def _parse_uint_bytes(raw, message):
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError(message) from None
+    return _parse_uint_text(text, message)
+
+def _utf8_size(text, message):
+    try:
+        return len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError(message) from None
+
+def _check_dim_limits(dims, *, extra_labels=0):
+    """
+    Validate logical dimension metadata and return the element count.\n
+    ``extra_labels`` accounts for the two hidden labels of the trailing
+    ``re-im`` dimension appended for complex data.  The checks mirror
+    ``qlat_utils``' :file:`lat-data-internal.cpp` (the signed-Long shape
+    overflow check is intentionally independent of Python's big integers).
+    """
+    if len(dims) > _LAT_MAX_NDIM:
+        raise ValueError("LatData: logical ndim exceeds 32")
+    count = 1
+    total_labels = 0
+    for dim in dims:
+        name_bytes = _utf8_size(dim.name, "LatData: dimension name is not valid UTF-8")
+        if name_bytes > _LAT_MAX_DIM_NAME_BYTES:
+            raise ValueError("LatData: dimension name exceeds 1024 UTF-8 bytes")
+        if dim.size < 0:
+            raise ValueError("LatData: dimension size is negative")
+        if dim.size > _LAT_MAX_DIM_SIZE:
+            raise ValueError("LatData: dimension size exceeds 2^31-1")
+        n_labels = len(dim.indices)
+        if n_labels > dim.size:
+            raise ValueError("LatData: labels count exceeds dimension size")
+        if n_labels > _LAT_MAX_LABELS_PER_DIM:
+            raise ValueError("LatData: labels count exceeds 1000000")
+        for label in dim.indices:
+            label_bytes = _utf8_size(label, "LatData: label is not valid UTF-8")
+            if label_bytes > _LAT_MAX_LABEL_BYTES:
+                raise ValueError("LatData: label exceeds 1024 UTF-8 bytes")
+        if total_labels > _LAT_MAX_TOTAL_LABELS - n_labels:
+            raise ValueError("LatData: total labels exceed the limit of 4000000")
+        total_labels += n_labels
+        if dim.size == 0:
+            count = 0
+        elif count != 0:
+            if count > _MAX_LONG // dim.size:
+                raise ValueError("LatData: shape product overflows")
+            count *= dim.size
+    if extra_labels and total_labels > _LAT_MAX_TOTAL_LABELS - extra_labels:
+        raise ValueError("LatData: total labels exceed the limit of 4000000")
+    return count
+
+def _check_payload_size(count, dtype):
+    """Validate that ``count`` elements fit in a signed-Long byte count."""
+    elem_size = int(np.dtype(_canonical_dtype(dtype)).itemsize)
+    if count > _MAX_LONG // elem_size:
+        raise ValueError("LatData: payload length exceeds the platform size limit")
 
 class LatData:
     """
@@ -390,6 +473,24 @@ class LatData:
         name = _get_dtype_checked(self._dtype, "LatData.save")
         complex_kind = self._dtype.is_complex
         dims = list(self._dims)
+        count = _check_dim_limits(dims, extra_labels=2 if complex_kind else 0)
+        _check_payload_size(count, self._dtype)
+        if not complex_kind and dims and dims[-1].name == "re-im":
+            raise ValueError(
+                "LatData.save: non-complex object may not end with a public "
+                "dim named re-im"
+            )
+        for dim in dims:
+            if any(ch in dim.name for ch in ('"', "\n", "\x00")):
+                raise ValueError(
+                    "LatData.save: dimension name is not representable in .lat text"
+                )
+            for label in dim.indices:
+                if any(ch in label for ch in ('"', "\n", "\x00")):
+                    raise ValueError(
+                        "LatData.save: dimension label is not representable "
+                        "in .lat text"
+                    )
         payload = (
             np.ascontiguousarray(self._arr)
             .astype(_LITTLE_DTYPES[name], copy=False)
@@ -410,7 +511,10 @@ class LatData:
             lines.append(line + "\n")
         lines.append(f"crc32: {crc:08X}\n")
         lines.append("END_HEADER\n")
-        return "".join(lines).encode("utf-8"), payload
+        header = "".join(lines).encode("utf-8")
+        if len(header) > _LAT_MAX_HEADER_BYTES:
+            raise ValueError("LatData.save: .lat header exceeds the 64 MiB limit")
+        return header, payload
 
     def save_str(self):
         """Return the complete ``.lat`` file content as ``bytes``."""
@@ -426,11 +530,10 @@ class LatData:
         content = self.save_str()
         with open(path, "wb") as f:
             f.write(content)
-        return len(content)
 
     def save(self, path):
         """Write the ``.lat`` file to ``path`` (single-node alias)."""
-        return self.save_node(path)
+        self.save_node(path)
 
     def load_str(self, content, *, dtype=None):
         """Load a ``.lat`` byte string and return ``self``."""
@@ -446,12 +549,16 @@ class LatData:
 
     def load_node(self, path, *, dtype=None):
         """Load a ``.lat`` file from ``path`` and return ``self``."""
+        if os.path.isdir(path):
+            raise ValueError(f"load_node: path is a directory: {path!r}")
         with open(path, "rb") as f:
             content = f.read()
         return self.load_str(content, dtype=dtype)
 
     def load(self, path, *, dtype=None):
         """Load a ``.lat`` file from ``path`` and return ``self``."""
+        if os.path.isdir(path):
+            raise ValueError(f"load: path is a directory: {path!r}")
         return self.load_node(path, dtype=dtype)
 
     # -- convenience ----------------------------------------------------
@@ -480,6 +587,8 @@ class LatData:
 
 def _parse_dim_line(line):
     text = line.decode("utf-8")
+    if "\x00" in text:
+        raise ValueError("LatData: metadata contains a NUL byte")
     if not text.startswith('"'):
         raise ValueError("LatData: malformed dim line")
     end_name = text.find('"', 1)
@@ -492,12 +601,9 @@ def _parse_dim_line(line):
     end_size = text.find("]", pos)
     if end_size < 0:
         raise ValueError("LatData: malformed dim size")
-    try:
-        size = int(text[pos + 1 : end_size])
-    except ValueError:
-        raise ValueError("LatData: malformed dim size") from None
-    if size < 0:
-        raise ValueError("LatData: negative dim size")
+    size = _parse_uint_text(text[pos + 1 : end_size], "LatData: malformed dim size")
+    if size > _LAT_MAX_DIM_SIZE:
+        raise ValueError("LatData: dimension size exceeds 2^31-1")
     pos = end_size + 1
     if pos >= len(text) or text[pos] != ":":
         raise ValueError("LatData: malformed dim line")
@@ -532,6 +638,8 @@ def _parse_lat_bytes(content, *, dtype=None):
         raise ValueError("LatData: missing END_HEADER")
     header = content[: end + len(end_marker)]
     payload = content[end + len(end_marker) :]
+    if len(header) > _LAT_MAX_HEADER_BYTES:
+        raise ValueError("LatData: header exceeds the 64 MiB limit")
     lines = header.split(b"\n")
     # lines[-1] == b"" after trailing newline
     if lines[-1] != b"":
@@ -545,17 +653,11 @@ def _parse_lat_bytes(content, *, dtype=None):
     idx += 1
     if idx >= len(lines):
         raise ValueError("LatData: missing data_size value")
-    try:
-        data_size = int(lines[idx].decode("ascii"))
-    except ValueError:
-        raise ValueError("LatData: malformed data_size value") from None
+    data_size = _parse_uint_bytes(lines[idx], "LatData: malformed data_size value")
     idx += 1
     if idx >= len(lines) or not lines[idx].startswith(b"ndim: "):
         raise ValueError("LatData: malformed ndim header")
-    try:
-        ndim = int(lines[idx][6:].decode("ascii"))
-    except ValueError:
-        raise ValueError("LatData: malformed ndim header") from None
+    ndim = _parse_uint_bytes(lines[idx][6:], "LatData: malformed ndim header")
     idx += 1
     if ndim < 0 or ndim > 33:
         raise ValueError("LatData: ndim exceeds the limit of 32 logical dimensions")
@@ -567,25 +669,18 @@ def _parse_lat_bytes(content, *, dtype=None):
         idx += 1
     if idx >= len(lines) or not lines[idx].startswith(b"crc32: "):
         raise ValueError("LatData: malformed crc32 line")
-    try:
-        crc = int(lines[idx][7:].decode("ascii"), 16)
-    except ValueError:
-        raise ValueError("LatData: malformed crc32 line") from None
+    crc_bytes = lines[idx][7:]
+    if len(crc_bytes) != 8 or any(
+        not (48 <= b <= 57 or 65 <= b <= 70 or 97 <= b <= 102) for b in crc_bytes
+    ):
+        raise ValueError("LatData: malformed crc32 line")
+    crc = int(crc_bytes.decode("ascii"), 16)
     idx += 1
     if idx >= len(lines) or lines[idx] != b"END_HEADER":
         raise ValueError("LatData: missing END_HEADER")
     idx += 1
     if idx != len(lines):
         raise ValueError("LatData: trailing header lines")
-    if len(payload) != data_size:
-        raise ValueError(
-            f"LatData: data_size {data_size} != payload length {len(payload)}"
-        )
-    calc_crc = zlib.crc32(payload) & 0xFFFFFFFF
-    if calc_crc != crc:
-        raise ValueError(
-            f"LatData: crc32 mismatch (header {crc:08X}, data {calc_crc:08X})"
-        )
     #
     # The frozen header line maps to one or more candidate kinds (the double
     # and float headers each cover a complex/real pair).  Select the candidate
@@ -612,14 +707,27 @@ def _parse_lat_bytes(content, *, dtype=None):
     if has_hidden:
         logical_dims = logical_dims[:-1]
     shape = tuple(d.size for d in logical_dims)
+    count = _check_dim_limits(logical_dims, extra_labels=2 if has_hidden else 0)
+    _check_payload_size(count, parsed_dtype)
     elem_size = int(np.dtype(_LITTLE_DTYPES[parsed_name]).itemsize)
-    expected = 1
-    for size in shape:
-        expected *= size
-    if expected * elem_size != data_size:
+    expected = count * elem_size
+    if data_size != expected:
         raise ValueError(
-            f"LatData: payload size {data_size} does not match shape {shape}"
-            f" for dtype {parsed_name}"
+            f"LatData: data_size {data_size} != expected {expected} "
+            f"for shape {shape} and dtype {parsed_name}"
+        )
+    if len(payload) < data_size:
+        raise ValueError(
+            f"LatData: truncated payload (expected {data_size} bytes, "
+            f"got {len(payload)})"
+        )
+    # Bytes after the declared payload belong to the caller; the CRC covers
+    # exactly the declared payload (as in qlat_utils).
+    payload = payload[:data_size]
+    calc_crc = zlib.crc32(payload) & 0xFFFFFFFF
+    if calc_crc != crc:
+        raise ValueError(
+            f"LatData: crc32 mismatch (header {crc:08X}, data {calc_crc:08X})"
         )
     arr = np.frombuffer(payload, dtype=_LITTLE_DTYPES[parsed_name])
     arr = arr.astype(_canonical_dtype(parsed_dtype), copy=True).reshape(shape)
@@ -655,12 +763,14 @@ def _cast_lat_array(arr, src_dtype, dst_dtype):
 
 def load_lat_data(path, *, dtype=None):
     """Load and return a :class:`LatData` from a ``.lat`` file."""
+    if os.path.isdir(path):
+        raise ValueError(f"load_lat_data: path is a directory: {path!r}")
     with open(path, "rb") as f:
         content = f.read()
     return _parse_lat_bytes(content, dtype=dtype)
 
 def save_lat_data(path, ld):
-    """Save a :class:`LatData` to ``path`` and return the byte length."""
+    """Save a :class:`LatData` to ``path``."""
     if not isinstance(ld, LatData):
         raise TypeError("save_lat_data: expected a LatData object")
-    return ld.save(path)
+    ld.save(path)
