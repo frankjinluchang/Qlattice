@@ -255,8 +255,8 @@ old per-type `load_lat_data_int` call was removed).  The `.lat` format
 is unchanged and the loader auto-detects the dtype from the element-kind
 header, so old `.lati` files still infer `DataType.Int` and old `.lat` files keep
 their inferred dtype/shape; no explicit `dtype=` is needed for existing data.
-See [`qlat_lat_data`](../qlat-utils/qlat_lat_data.md) and the
-[migration guide](../contents/latdata-migration.md).
+See [`qlat_lat_data`](../qlat-utils/qlat_lat_data.md) for the format and
+loader behavior.
 
 ### `compute_hvp_average(job_tag, traj, *, inv_type, psel_prob, data_path, geo)`
 

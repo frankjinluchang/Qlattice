@@ -102,8 +102,8 @@ LatData files (`.lat`) store multi-dimensional arrays with metadata in the
 and `load()` adopts the file's dtype and shape (the dtype is inferred from the
 element-kind header plus the hidden `re-im` dimension).  Old `.lat` files
 remain readable; old pickles are not supported.  See
-[`qlat_lat_data`](../qlat-utils/qlat_lat_data.md) and
-[the migration guide](latdata-migration.md).
+[`qlat_lat_data`](../qlat-utils/qlat_lat_data.md) for the current API and
+compatibility details.
 
 ```python
 ld = q.LatData()

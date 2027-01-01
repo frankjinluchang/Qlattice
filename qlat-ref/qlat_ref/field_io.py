@@ -533,8 +533,8 @@ def _parse_selected_field_header(raw, path="<memory>"):
 # Shuffle helpers for new_size_node
 # ---------------------------------------------------------------------------
 
-def _split_blocks_by_new_node(blocks, total_site, new_size_node):
-    """Split full-lattice site blocks into new-node blocks (new_id order)."""
+def _iter_blocks_by_new_node(blocks, total_site, new_size_node):
+    """Yield full-lattice site blocks split into new-node blocks (new_id order)."""
     total_site = _coord_tuple(total_site)
     new_size_node = _coord_tuple(new_size_node)
     for mu in range(4):
@@ -550,7 +550,6 @@ def _split_blocks_by_new_node(blocks, total_site, new_size_node):
     arr = blocks.reshape(
         total_site[3], total_site[2], total_site[1], total_site[0], block_bytes
     )
-    out = []
     num_node = _product(new_size_node)
     for new_id in range(num_node):
         coor = _coordinate_from_index(new_id, new_size_node)
@@ -563,8 +562,15 @@ def _split_blocks_by_new_node(blocks, total_site, new_size_node):
             cx * nx : (cx + 1) * nx,
             :,
         ]
-        out.append(np.ascontiguousarray(sub).reshape(-1, block_bytes))
-    return out, node_site
+        yield np.ascontiguousarray(sub).reshape(-1, block_bytes)
+
+def _split_blocks_by_new_node(blocks, total_site, new_size_node):
+    """Split full-lattice site blocks into new-node blocks (new_id order)."""
+    chunks = list(_iter_blocks_by_new_node(blocks, total_site, new_size_node))
+    total_site = _coord_tuple(total_site)
+    new_size_node = _coord_tuple(new_size_node)
+    node_site = tuple(total_site[mu] // new_size_node[mu] for mu in range(4))
+    return chunks, node_site
 
 def _join_blocks_from_new_node(node_blocks, total_site, new_size_node):
     """Inverse of :func:`_split_blocks_by_new_node`."""
@@ -3068,18 +3074,10 @@ def _dist_load_field(field, path, precision, endian, new_size_node_arg):
 # Archive record / QAR helpers
 # ---------------------------------------------------------------------------
 
-def _archive_record_bytes(
-    name,
-    total_site,
-    size_node,
-    data,
-    *,
-    sparse,
-    crc=None,
-):
+_ARCHIVE_HEADER_TAIL_SIZE = 48
+
+def _archive_record_header_bytes(name, total_site, size_node, data_len, *, sparse, crc):
     name_b = name.encode("utf-8")
-    if crc is None:
-        crc = zlib.crc32(data) & 0xFFFFFFFF
     gd = [int(total_site[mu]) for mu in range(4)]
     if sparse:
         gd[0] = -gd[0]
@@ -3091,9 +3089,51 @@ def _archive_record_bytes(
     out += struct.pack("<i", 4)
     out += struct.pack("<4i", *gd)
     out += struct.pack("<4i", *procs)
-    out += struct.pack("<q", len(data))
-    out += data
+    out += struct.pack("<q", int(data_len))
     return bytes(out)
+
+def _archive_record_bytes(
+    name,
+    total_site,
+    size_node,
+    data,
+    *,
+    sparse,
+    crc=None,
+):
+    if crc is None:
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+    header = _archive_record_header_bytes(
+        name, total_site, size_node, len(data), sparse=sparse, crc=crc
+    )
+    return header + data
+
+def _decode_archive_header(name_bytes, tail_bytes, path):
+    """Decode a complete archive record header (name+NUL and 48-byte tail)."""
+    name = name_bytes[:-1].decode("utf-8")
+    if name_bytes[-1] != 0:
+        raise ValueError("field_io: archive field name is not NUL terminated")
+    (crc,) = struct.unpack_from("<I", tail_bytes, 0)
+    (nd,) = struct.unpack_from("<i", tail_bytes, 4)
+    if nd != 4:
+        raise ValueError(f"field_io: unsupported archive nd={nd}")
+    gd = struct.unpack_from("<4i", tail_bytes, 8)
+    procs = struct.unpack_from("<4i", tail_bytes, 24)
+    (data_len,) = struct.unpack_from("<q", tail_bytes, 40)
+    if data_len <= 0:
+        raise ValueError(
+            f"field_io: invalid archive data length {data_len} in '{path}'"
+        )
+    sparse = gd[0] < 0
+    total_site = ((abs(gd[0]) if sparse else gd[0]), gd[1], gd[2], gd[3])
+    return {
+        "name": name,
+        "crc": crc,
+        "total_site": tuple(total_site),
+        "num_procs": tuple(procs),
+        "sparse": sparse,
+        "data_len": data_len,
+    }
 
 def _parse_archive_record(raw, offset, path="<archive>", *, allow_truncated=False):
     n = len(raw)
@@ -3105,27 +3145,18 @@ def _parse_archive_record(raw, offset, path="<archive>", *, allow_truncated=Fals
     if tag_len < 1 or tag_len > n:
         raise ValueError(f"field_io: malformed archive tag in '{path}'")
     name_end = offset + 4 + tag_len
-    header_end = name_end + 48
+    header_end = name_end + _ARCHIVE_HEADER_TAIL_SIZE
     if header_end > n:
         if allow_truncated:
             return None, n
         raise ValueError(f"field_io: truncated archive record in '{path}'")
-    name = raw[offset + 4 : name_end - 1].decode("utf-8")
-    if raw[name_end - 1] != 0:
-        raise ValueError("field_io: archive field name is not NUL terminated")
-    pos = name_end
-    (crc,) = struct.unpack_from("<I", raw, pos)
-    (nd,) = struct.unpack_from("<i", raw, pos + 4)
-    if nd != 4:
-        raise ValueError(f"field_io: unsupported archive nd={nd}")
-    gd = struct.unpack_from("<4i", raw, pos + 8)
-    procs = struct.unpack_from("<4i", raw, pos + 24)
-    (data_len,) = struct.unpack_from("<q", raw, pos + 40)
-    if data_len <= 0:
-        raise ValueError(
-            f"field_io: invalid archive data length {data_len} in '{path}'"
-        )
-    data_start = pos + 48
+    meta = _decode_archive_header(
+        raw[offset + 4 : name_end], raw[name_end:header_end], path
+    )
+    crc = meta["crc"]
+    name = meta["name"]
+    data_len = meta["data_len"]
+    data_start = header_end
     data_end = data_start + data_len
     truncated = data_end > n
     if data_end > n:
@@ -3141,21 +3172,178 @@ def _parse_archive_record(raw, offset, path="<archive>", *, allow_truncated=Fals
             raise ValueError(
                 f"field_io: archive CRC mismatch for field '{name}' in '{path}'"
             )
-    sparse = gd[0] < 0
-    total_site = ((abs(gd[0]) if sparse else gd[0]), gd[1], gd[2], gd[3])
-    return {
-        "name": name,
-        "crc": crc,
-        "total_site": tuple(total_site),
-        "num_procs": tuple(procs),
-        "sparse": sparse,
-        "data": data,
-        "offset_start": offset,
-        "offset_stop": data_end,
-        "data_len": data_len,
-        "truncated": truncated,
-        "raw": raw_record,
-    }, (n if truncated else data_end)
+    rec = dict(meta)
+    rec.update(
+        {
+            "data": data,
+            "offset_start": offset,
+            "offset_stop": data_end,
+            "truncated": truncated,
+            "raw": raw_record,
+        }
+    )
+    return rec, (n if truncated else data_end)
+
+def _scan_archive_node_records(fn, *, tolerate_corruption=False):
+    """Scan one node file's record headers, seeking over every payload.\n
+    With ``tolerate_corruption`` (used by append repair), a malformed record
+    header stops the scan and the unread remainder is treated as a tail to be
+    truncated.  The strict reader keeps raising the existing format errors.
+    """
+    records = []
+    with open(fn, "rb") as f:
+        file_size = os.fstat(f.fileno()).st_size
+        off = 0
+        while off < file_size:
+            f.seek(off)
+            tag_raw = f.read(4)
+            if len(tag_raw) < 4:
+                break
+            (tag_len,) = struct.unpack("<i", tag_raw)
+            if tag_len < 1 or tag_len > file_size:
+                if tolerate_corruption:
+                    break
+                raise ValueError(f"field_io: malformed archive tag in '{fn}'")
+            name_end = off + 4 + tag_len
+            header_end = name_end + _ARCHIVE_HEADER_TAIL_SIZE
+            if header_end > file_size:
+                break
+            body = f.read(tag_len + _ARCHIVE_HEADER_TAIL_SIZE)
+            if len(body) < tag_len + _ARCHIVE_HEADER_TAIL_SIZE:
+                break
+            try:
+                meta = _decode_archive_header(body[:tag_len], body[tag_len:], fn)
+            except ValueError:
+                if tolerate_corruption:
+                    break
+                raise
+            data_start = header_end
+            data_end = data_start + meta["data_len"]
+            truncated = data_end > file_size
+            rec = dict(meta)
+            rec.update(
+                {
+                    "offset_start": off,
+                    "offset_stop": data_end,
+                    "truncated": truncated,
+                }
+            )
+            records.append(rec)
+            if truncated:
+                break
+            off = data_end
+    return records, file_size
+
+def _read_archive_record_data(ref, fn):
+    """Revalidate one scanned record header and read/CRC-check its payload."""
+    header_len = (ref["offset_stop"] - ref["data_len"]) - ref["offset_start"]
+    with open(fn, "rb") as f:
+        file_size = os.fstat(f.fileno()).st_size
+        f.seek(ref["offset_start"])
+        header = f.read(header_len)
+        if len(header) != header_len or header_len < 4:
+            raise ValueError(f"field_io: truncated archive record in '{fn}'")
+        (tag_len,) = struct.unpack_from("<i", header, 0)
+        if (
+            tag_len < 1
+            or tag_len > file_size
+            or 4 + tag_len + _ARCHIVE_HEADER_TAIL_SIZE != header_len
+        ):
+            raise ValueError(f"field_io: malformed archive tag in '{fn}'")
+        meta = _decode_archive_header(
+            header[4 : 4 + tag_len], header[4 + tag_len :], fn
+        )
+        if meta["name"] != ref["name"] or meta["data_len"] != ref["data_len"]:
+            raise ValueError(
+                f"field_io: archive record for field '{ref['name']}' changed in '{fn}'"
+            )
+        data = f.read(meta["data_len"])
+        if len(data) != meta["data_len"]:
+            raise ValueError(f"field_io: truncated archive data in '{fn}'")
+    calc_crc = zlib.crc32(data) & 0xFFFFFFFF
+    if calc_crc != meta["crc"]:
+        raise ValueError(
+            f"field_io: archive CRC mismatch for field '{meta['name']}' in '{fn}'"
+        )
+    return data
+
+def _materialize_archive_ref(ref, fn):
+    """Materialize the legacy full record dict for one scanned record."""
+    with open(fn, "rb") as f:
+        f.seek(ref["offset_start"])
+        if ref["truncated"]:
+            raw = f.read()
+        else:
+            raw = f.read(ref["offset_stop"] - ref["offset_start"])
+    rec, _ = _parse_archive_record(raw, 0, fn, allow_truncated=bool(ref["truncated"]))
+    if rec is None:
+        raise ValueError(f"field_io: truncated archive record in '{fn}'")
+    rec["offset_start"] = ref["offset_start"]
+    rec["offset_stop"] = ref["offset_stop"]
+    return rec
+
+def _append_archive_record(fn, name, total_site, size_node, data, *, sparse):
+    """Append one record to a node stream and return its start/stop offsets."""
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    header = _archive_record_header_bytes(
+        name, total_site, size_node, len(data), sparse=sparse, crc=crc
+    )
+    start = os.path.getsize(fn)
+    with open(fn, "ab") as f:
+        f.write(header)
+        f.write(data)
+    return start, start + len(header) + len(data)
+
+def _read_archive_index_names(path):
+    index_qar = os.path.join(path, "index.qar")
+    if not os.path.isfile(index_qar):
+        return []
+    names = []
+    try:
+        with _qar.read_qar(index_qar, use_index=False) as qar_reader:
+            for segment in qar_reader.iter_segments():
+                text = qar_reader.read_payload(segment).decode("utf-8")
+                name, _sparse, _starts, _stops = _parse_field_index_text(text)
+                names.append(name)
+    except Exception:
+        return []
+    return names
+
+def _read_archive_index_order(path):
+    order = []
+    for name in _read_archive_index_names(path):
+        if name not in order:
+            order.append(name)
+    return order
+
+def _write_archive_index(path, records):
+    index_path = os.path.join(path, "index.qar")
+    with _qar.QarWriter(index_path) as qar_writer:
+        for i, rec in enumerate(records):
+            text = _field_index_text(
+                rec["name"], rec["sparse"], rec["starts"], rec["stops"]
+            )
+            qar_writer.write_segment(str(i), b"", text.encode("utf-8"))
+
+def _read_archive_new_size_node(path):
+    """Read and validate ``geon-info.txt``, returning its node grid or None."""
+    geon_fn = os.path.join(path, "geon-info.txt")
+    if not os.path.isfile(geon_fn):
+        return None
+    values = {}
+    with open(geon_fn, "r") as f:
+        for line in f:
+            if " = " in line:
+                key, value = line.rstrip("\n").split(" = ", 1)
+                values[key.strip()] = value.strip()
+    try:
+        num_node = int(values["geon.num_node"])
+        size_node = tuple(int(values[f"geon.size_node[{i}]"]) for i in range(4))
+    except (KeyError, ValueError):
+        raise ValueError(f"field_io: malformed geon-info.txt in '{path}'") from None
+    if num_node != _product(size_node):
+        raise ValueError("field_io: archive geon-info num_node mismatch")
+    return Coordinate(list(size_node))
 
 def _field_index_text(name, sparse, starts, stops):
     return (
@@ -3208,7 +3396,11 @@ class ShuffledFieldsWriter:
     are appended with :meth:`Field.save` / :meth:`SelectedField.save` passing
     the writer as target.  The archive consists of ``geon-info.txt``,
     ``index.qar``, ``index.qar.idx`` and the per-node data files
-    ``%02d/%010d``.
+    ``%02d/%010d``.\n
+    Records are streamed directly to the per-node files as they are saved;
+    only their offsets and sizes are retained for the index.  A fresh writer
+    creates the directory layout immediately, and :meth:`flush`/``close``
+    rebuilds the QAR index without touching the node streams.
     """
 
     def __init__(self, path, new_size_node=None, is_append=False):
@@ -3221,34 +3413,92 @@ class ShuffledFieldsWriter:
         self._new_size_node = (
             Coordinate([1, 1, 1, 1]) if new_size_node is None else _coord(new_size_node)
         )
-        self._records = []  # list of dicts with per-node raw record bytes
+        self._records = []
         self._names = set()
         if is_append and os.path.isdir(self.path):
             self._load_existing()
-        elif is_append and os.path.isdir(self.path):
-            pass
+        else:
+            if os.path.exists(self.path):
+                raise FileExistsError(
+                    f"ShuffledFieldsWriter: cannot open archive '{self.path}'"
+                )
+            self._init_new_archive()
+
+    def _init_new_archive(self):
+        os.makedirs(self.path, exist_ok=False)
+        num_node = self._num_node()
+        for d in range(min(num_node, 32)):
+            os.makedirs(os.path.join(self.path, f"{d:02d}"), exist_ok=True)
+        size_node = _coord_tuple(self._new_size_node)
+        geon_text = f"geon.num_node = {num_node}\n" + "".join(
+            f"geon.size_node[{i}] = {size_node[i]}\n" for i in range(4)
+        )
+        with open(os.path.join(self.path, "geon-info.txt"), "w") as f:
+            f.write(geon_text)
+        for id_node in range(num_node):
+            fn = _dist_file_name(self.path, num_node, id_node)
+            with open(fn, "wb"):
+                pass
 
     def _load_existing(self):
-        reader = ShuffledFieldsReader(self.path)
-        self._new_size_node = Coordinate(reader.new_size_node)
-        for name in reader.list():
-            recs = reader._entries[name]
-            # A tail record whose payload is incomplete is dropped on append;
-            # the new record then extends the last complete prefix.
-            if any(rec.get("truncated") for rec in recs):
-                continue
-            per_node = [r["raw"] for r in recs]
-            first = recs[0]
+        parsed = _read_archive_new_size_node(self.path)
+        self._new_size_node = parsed if parsed is not None else Coordinate([1, 1, 1, 1])
+        num_node = self._num_node()
+        node_records = []
+        for id_node in range(num_node):
+            fn = _dist_file_name(self.path, num_node, id_node)
+            if not os.path.isfile(fn):
+                raise FileNotFoundError(f"field_io: missing archive data file '{fn}'")
+            records, _file_size = _scan_archive_node_records(
+                fn, tolerate_corruption=True
+            )
+            node_records.append(records)
+        common = min((len(refs) for refs in node_records), default=0)
+        prefix_len = 0
+        for i in range(common):
+            first = node_records[0][i]
+            if first["truncated"]:
+                break
+            keep = True
+            for id_node in range(1, num_node):
+                ref = node_records[id_node][i]
+                if (
+                    ref["truncated"]
+                    or ref["name"] != first["name"]
+                    or ref["sparse"] != first["sparse"]
+                    or ref["total_site"] != first["total_site"]
+                    or ref["num_procs"] != first["num_procs"]
+                ):
+                    keep = False
+                    break
+            if not keep:
+                break
+            prefix_len += 1
+        truncated_any = False
+        for id_node in range(num_node):
+            refs = node_records[id_node]
+            stop = refs[prefix_len - 1]["offset_stop"] if prefix_len else 0
+            fn = _dist_file_name(self.path, num_node, id_node)
+            if os.path.getsize(fn) != stop:
+                with open(fn, "r+b") as f:
+                    f.truncate(stop)
+                truncated_any = True
+        for i in range(prefix_len):
+            refs = [node_records[id_node][i] for id_node in range(num_node)]
+            first = refs[0]
             self._records.append(
                 {
-                    "name": name,
+                    "name": first["name"],
                     "sparse": first["sparse"],
-                    "total_site": first["total_site"],
-                    "node_records": per_node,
-                    "data_lens": [len(r["data"]) for r in recs],
+                    "total_site": tuple(int(x) for x in first["total_site"]),
+                    "starts": [ref["offset_start"] for ref in refs],
+                    "stops": [ref["offset_stop"] for ref in refs],
+                    "data_lens": [ref["data_len"] for ref in refs],
                 }
             )
-            self._names.add(name)
+            self._names.add(first["name"])
+        if truncated_any:
+            self._sync_to_disk()
 
     @property
     def new_size_node(self):
@@ -3266,13 +3516,14 @@ class ShuffledFieldsWriter:
     def list(self):
         return [rec["name"] for rec in self._records]
 
-    def _add_record(self, name, sparse, total_site, node_records, data_lens):
+    def _add_record(self, name, sparse, total_site, starts, stops, data_lens):
         self._records.append(
             {
                 "name": name,
                 "sparse": sparse,
                 "total_site": tuple(int(x) for x in total_site),
-                "node_records": list(node_records),
+                "starts": list(starts),
+                "stops": list(stops),
                 "data_lens": list(data_lens),
             }
         )
@@ -3284,47 +3535,8 @@ class ShuffledFieldsWriter:
         return self
 
     def _sync_to_disk(self, write_index=True):
-        path = self.path
-        num_node = self._num_node()
-        os.makedirs(path, exist_ok=True)
-        for d in range(min(num_node, 32)):
-            os.makedirs(os.path.join(path, f"{d:02d}"), exist_ok=True)
-        # geon-info.txt
-        size_node = _coord_tuple(self._new_size_node)
-        geon_text = f"geon.num_node = {num_node}\n" + "".join(
-            f"geon.size_node[{i}] = {size_node[i]}\n" for i in range(4)
-        )
-        with open(os.path.join(path, "geon-info.txt"), "w") as f:
-            f.write(geon_text)
-        # Data files and field index offsets.
-        node_buffers = [bytearray() for _ in range(num_node)]
-        index_payloads = []
-        for rec in self._records:
-            starts = []
-            stops = []
-            for id_node in range(num_node):
-                raw = rec["node_records"][id_node]
-                starts.append(len(node_buffers[id_node]))
-                node_buffers[id_node] += raw
-                stops.append(len(node_buffers[id_node]))
-            index_payloads.append(
-                _field_index_text(rec["name"], rec["sparse"], starts, stops)
-            )
-        for id_node in range(num_node):
-            fn = _dist_file_name(path, num_node, id_node)
-            with open(fn, "wb") as f:
-                f.write(node_buffers[id_node])
         if write_index:
-            segments = [
-                _qar.QarSegment(str(i), "", text.encode("utf-8"))
-                for i, text in enumerate(index_payloads)
-            ]
-            qar_bytes = _qar.build_qar(segments)
-            with open(os.path.join(path, "index.qar"), "wb") as f:
-                f.write(qar_bytes)
-            idx_bytes = _qar.build_qar_index(qar_bytes)
-            with open(os.path.join(path, "index.qar.idx"), "wb") as f:
-                f.write(idx_bytes)
+            _write_archive_index(self.path, self._records)
 
     def close(self):
         if self._closed:
@@ -3343,7 +3555,12 @@ class ShuffledFieldsReader:
     Reader for a qlat shuffled archive directory.\n
     ``open_fields(path, "r", new_size_node=None)`` returns one; the optional
     ``new_size_node`` is auto-detected from ``geon-info.txt`` when omitted or
-    ``Coordinate()``.
+    ``Coordinate()``.\n
+    Opening scans node record headers only (seeking over payloads) and reads
+    the field index through a streaming QAR reader without using its ``.idx``.
+    Payload bytes and CRC verification are deferred until the requested field
+    is loaded.  :meth:`entry` is an explicit per-field compatibility helper
+    that materializes that field's raw record dictionaries.
     """
 
     def __init__(self, path, new_size_node=None):
@@ -3352,24 +3569,9 @@ class ShuffledFieldsReader:
             self.path = os.path.dirname(self.path) or "."
         if not os.path.isdir(self.path):
             raise FileNotFoundError(f"field_io: archive directory not found: '{path}'")
-        geon_fn = os.path.join(self.path, "geon-info.txt")
-        if os.path.isfile(geon_fn):
-            values = {}
-            with open(geon_fn, "r") as f:
-                for line in f:
-                    if " = " in line:
-                        key, value = line.rstrip("\n").split(" = ", 1)
-                        values[key.strip()] = value.strip()
-            try:
-                num_node = int(values["geon.num_node"])
-                size_node = tuple(int(values[f"geon.size_node[{i}]"]) for i in range(4))
-            except (KeyError, ValueError):
-                raise ValueError(
-                    f"field_io: malformed geon-info.txt in '{self.path}'"
-                ) from None
-            if num_node != _product(size_node):
-                raise ValueError("field_io: archive geon-info num_node mismatch")
-            self.new_size_node = Coordinate(list(size_node))
+        parsed = _read_archive_new_size_node(self.path)
+        if parsed is not None:
+            self.new_size_node = parsed
         elif new_size_node is None or _coord_tuple(new_size_node) == (0, 0, 0, 0):
             self.new_size_node = Coordinate([1, 1, 1, 1])
         else:
@@ -3380,8 +3582,11 @@ class ShuffledFieldsReader:
                     "field_io: archive reader new_size_node does not match "
                     "geon-info.txt"
                 )
-        self._entries = {}  # name -> list of record dicts per node
+        self._entries = {}  # name -> list of record metadata refs per node
         self._order = None
+        self._node_records = []
+        self._node_sizes = []
+        self._index_names = []
         self._load_all()
         self._closed = False
 
@@ -3392,44 +3597,40 @@ class ShuffledFieldsReader:
     def _load_all(self):
         num_node = self.num_node
         node_records = []
+        node_sizes = []
         for id_node in range(num_node):
             fn = _dist_file_name(self.path, num_node, id_node)
             if not os.path.isfile(fn):
                 raise FileNotFoundError(f"field_io: missing archive data file '{fn}'")
-            with open(fn, "rb") as f:
-                raw = f.read()
-            records = []
-            off = 0
-            while off < len(raw):
-                rec, new_off = _parse_archive_record(raw, off, fn, allow_truncated=True)
-                if rec is None:
-                    break
-                records.append(rec)
-                off = new_off
+            records, file_size = _scan_archive_node_records(fn)
             node_records.append(records)
+            node_sizes.append(file_size)
+        self._node_records = node_records
+        self._node_sizes = node_sizes
+        self._has_duplicates = False
+        for recs in node_records:
+            seen_names = set()
+            for rec in recs:
+                if rec["name"] in seen_names:
+                    self._has_duplicates = True
+                    break
+                seen_names.add(rec["name"])
+            if self._has_duplicates:
+                break
         # Order from index.qar if available, else first-seen order across nodes.
         # Index entries absent from the record scan are skipped; records that
         # were appended without being in index.qar are added after the indexed
         # names, matching qlat's populate/read-through list behavior.
+        self._index_names = _read_archive_index_names(self.path)
+        seen = {rec["name"] for recs in node_records for rec in recs}
         index_order = []
-        index_qar = os.path.join(self.path, "index.qar")
-        if os.path.isfile(index_qar):
-            try:
-                with open(index_qar, "rb") as f:
-                    qar_raw = f.read()
-                for seg in _qar.parse_qar_bytes(qar_raw):
-                    text = seg.payload.decode("utf-8")
-                    name, _sparse, _starts, _stops = _parse_field_index_text(text)
-                    if name not in index_order:
-                        index_order.append(name)
-            except Exception:
-                index_order = []
+        for name in self._index_names:
+            if name in seen and name not in index_order:
+                index_order.append(name)
         scan_order = []
-        seen = set()
         for recs in node_records:
             for rec in recs:
-                if rec["name"] not in seen:
-                    seen.add(rec["name"])
+                if rec["name"] not in index_order and rec["name"] not in scan_order:
                     scan_order.append(rec["name"])
         order = [name for name in index_order if name in seen]
         for name in scan_order:
@@ -3458,20 +3659,7 @@ class ShuffledFieldsReader:
         return self.has(fn)
 
     def has_duplicates(self):
-        for id_node in range(self.num_node):
-            fn = _dist_file_name(self.path, self.num_node, id_node)
-            with open(fn, "rb") as f:
-                raw = f.read()
-            seen = set()
-            off = 0
-            while off < len(raw):
-                rec, off = _parse_archive_record(raw, off, fn, allow_truncated=True)
-                if rec is None:
-                    break
-                if rec["name"] in seen:
-                    return True
-                seen.add(rec["name"])
-        return False
+        return self._has_duplicates
 
     def is_sparse_field(self, fn):
         if not self.has(fn):
@@ -3481,7 +3669,14 @@ class ShuffledFieldsReader:
     def entry(self, fn):
         if not self.has(fn):
             raise KeyError(f"field_io: archive has no field '{fn}'")
-        return self._entries[str(fn)]
+        refs = self._entries[str(fn)]
+        return [
+            _materialize_archive_ref(
+                ref,
+                _dist_file_name(self.path, self.num_node, id_node),
+            )
+            for id_node, ref in enumerate(refs)
+        ]
 
     def read_raw(self, fn):
         """Return the stored field as a raw Char Field / SelectedField."""
@@ -3551,24 +3746,113 @@ def fields_has_duplicates(path, new_size_node=None):
     finally:
         reader.close()
 
+def _reader_index_records(reader):
+    """Build metadata index records from a scanned reader without data reads."""
+    num_node = reader.num_node
+    node_records = reader._node_records
+    node_sizes = reader._node_sizes
+    index_names = list(getattr(reader, "_index_names", []))
+    #
+    def make_record(refs):
+        first = refs[0]
+        return {
+            "name": first["name"],
+            "sparse": first["sparse"],
+            "starts": [ref["offset_start"] for ref in refs],
+            "stops": [
+                min(ref["offset_stop"], node_sizes[id_node])
+                for id_node, ref in enumerate(refs)
+            ],
+            "data_lens": [ref["data_len"] for ref in refs],
+        }
+    #
+    def metadata_matches(refs, include_truncated=False):
+        first = refs[0]
+        for ref in refs[1:]:
+            if (
+                ref["name"] != first["name"]
+                or ref["sparse"] != first["sparse"]
+                or ref["total_site"] != first["total_site"]
+                or ref["num_procs"] != first["num_procs"]
+                or (include_truncated and ref["truncated"] != first["truncated"])
+            ):
+                return False
+        return True
+    #
+    if index_names:
+        # Rebuild in the reader's intended index order.  Duplicate index
+        # entries are paired with the matching per-node occurrence, so aligned
+        # duplicates round-trip while misaligned duplicates only keep the
+        # occurrence present on every node.
+        occurrences = []
+        for recs in node_records:
+            by_name = {}
+            for pos, ref in enumerate(recs):
+                by_name.setdefault(ref["name"], []).append((pos, ref))
+            occurrences.append(by_name)
+        used_positions = [set() for _ in range(num_node)]
+        next_occurrence = {}
+        records = []
+        for name in index_names:
+            occurrence = next_occurrence.get(name, 0)
+            next_occurrence[name] = occurrence + 1
+            if any(
+                len(occurrences[id_node].get(name, ())) <= occurrence
+                for id_node in range(num_node)
+            ):
+                continue
+            matches = [
+                occurrences[id_node][name][occurrence] for id_node in range(num_node)
+            ]
+            refs = [ref for _pos, ref in matches]
+            if not metadata_matches(refs):
+                continue
+            for id_node, (pos, _ref) in enumerate(matches):
+                used_positions[id_node].add(pos)
+            records.append(make_record(refs))
+        # Append records that physically appear after the indexed ones, or
+        # were not covered by the index, in physical order.
+        common = min((len(recs) for recs in node_records), default=0)
+        for pos in range(common):
+            if any(pos in used_positions[id_node] for id_node in range(num_node)):
+                continue
+            refs = [node_records[id_node][pos] for id_node in range(num_node)]
+            if not metadata_matches(refs, include_truncated=True):
+                continue
+            for id_node in range(num_node):
+                used_positions[id_node].add(pos)
+            records.append(make_record(refs))
+        return records
+    #
+    # No usable index: fall back to the physical scan.  Fully aligned records
+    # are emitted verbatim (preserving aligned duplicates); otherwise only the
+    # first per-node occurrence of each name in reader order is emitted.
+    aligned = num_node > 0 and all(
+        len(refs) == len(node_records[0]) for refs in node_records
+    )
+    if aligned:
+        for i in range(len(node_records[0])):
+            refs = [node_records[id_node][i] for id_node in range(num_node)]
+            if not metadata_matches(refs, include_truncated=True):
+                aligned = False
+                break
+    if aligned:
+        return [
+            make_record([node_records[id_node][i] for id_node in range(num_node)])
+            for i in range(len(node_records[0]))
+        ]
+    return [make_record(reader._entries[name]) for name in reader.list()]
+
 def fields_build_index(path, new_size_node=None):
-    """Rebuild ``index.qar``/``index.qar.idx`` for archive ``path``."""
+    """Rebuild ``index.qar``/``index.qar.idx`` for archive ``path``.\n
+    Only the index is written; the per-node record files are left byte-for-byte
+    unchanged.  Metadata comes from the header scan, so an unreadable payload
+    (e.g. a corrupt CRC) does not prevent an index rebuild.
+    """
     reader = open_fields(path, "r", new_size_node)
     try:
-        records = []
-        for name in reader.list():
-            per_node = reader.entry(name)
-            records.append(
-                {
-                    "name": name,
-                    "sparse": per_node[0]["sparse"],
-                    "node_records": [r["raw"] for r in per_node],
-                }
-            )
-        writer = ShuffledFieldsWriter(path, reader.new_size_node, is_append=True)
-        writer._records = records
-        writer._names = {r["name"] for r in records}
-        writer._sync_to_disk()
+        records = _reader_index_records(reader)
+        _write_archive_index(path, records)
         return reader.list()
     finally:
         reader.close()
@@ -3596,30 +3880,33 @@ def _archive_save_field(field, writer, name, precision, endian, skip_if_exists):
     )
     total_site = _coord_tuple(field.total_site)
     new_size_node = writer.new_size_node
-    node_blocks, _node_site = _split_blocks_by_new_node(
-        blocks, total_site, new_size_node.to_tuple()
-    )
-    num_node = _volume(new_size_node.to_tuple())
-    node_records = []
+    new_size_node_tuple = new_size_node.to_tuple()
+    num_node = _volume(new_size_node_tuple)
+    starts = []
+    stops = []
     data_lens = []
-    for id_node in range(num_node):
-        data = node_blocks[id_node].tobytes()
-        raw = _archive_record_bytes(
-            name,
-            total_site,
-            new_size_node.to_tuple(),
-            data,
-            sparse=False,
+    total_bytes = 0
+    for id_node, node_block in enumerate(
+        _iter_blocks_by_new_node(blocks, total_site, new_size_node_tuple)
+    ):
+        data = node_block.tobytes()
+        fn = _dist_file_name(writer.path, num_node, id_node)
+        start, stop = _append_archive_record(
+            fn, name, total_site, new_size_node_tuple, data, sparse=False
         )
-        node_records.append(raw)
+        starts.append(start)
+        stops.append(stop)
         data_lens.append(len(data))
-    writer._add_record(name, False, total_site, node_records, data_lens)
-    return sum(data_lens)
+        total_bytes += len(data)
+    if len(starts) != num_node:
+        raise ValueError("Field.save: archive node shard count mismatch")
+    writer._add_record(name, False, total_site, starts, stops, data_lens)
+    return total_bytes
 
 def _archive_load_field(field, reader, name, precision, endian):
     if not reader.has(name):
         raise ValueError(f"Field.load: archive has no field named '{name}'")
-    records = reader.entry(name)
+    records = reader._entries[name]
     for rec in records:
         if rec.get("truncated"):
             raise ValueError(
@@ -3638,14 +3925,17 @@ def _archive_load_field(field, reader, name, precision, endian):
     node_local_volume = _product(node_site)
     block_bytes = None
     record_info = []
-    for rec in records:
+    datas = []
+    for id_node, rec in enumerate(records):
         if rec["total_site"] != total_site:
             raise ValueError("Field.load: inconsistent archive total_site across nodes")
         if rec["num_procs"] != new_size_node:
             raise ValueError(
                 "Field.load: archive record size_node does not match archive geon-info"
             )
-        data = rec["data"]
+        fn = _dist_file_name(reader.path, num_node, id_node)
+        data = _read_archive_record_data(rec, fn)
+        datas.append(data)
         if rec["sparse"]:
             bitset_len = 1 + (node_local_volume - 1) // 8
             if len(data) < bitset_len:
@@ -3653,23 +3943,23 @@ def _archive_load_field(field, reader, name, precision, endian):
                     "Field.load: archive sparse record bitset is truncated"
                 )
             local_indices = _bitset_indices(data[:bitset_len], node_local_volume)
-            payload = data[bitset_len:]
+            rem_len = len(data) - bitset_len
             nsel = len(local_indices)
             if nsel == 0:
-                if payload:
+                if rem_len:
                     raise ValueError(
                         "Field.load: archive sparse record has nonzero data "
                         "for an empty selection"
                     )
                 bb = None
             else:
-                if len(payload) % nsel != 0:
+                if rem_len % nsel != 0:
                     raise ValueError(
                         "Field.load: archive sparse record data size is not "
                         "divisible by the selected count"
                     )
-                bb = len(payload) // nsel
-            record_info.append((local_indices, payload))
+                bb = rem_len // nsel
+            record_info.append((local_indices, bitset_len))
         else:
             if len(data) % node_local_volume != 0:
                 raise ValueError(
@@ -3689,8 +3979,8 @@ def _archive_load_field(field, reader, name, precision, endian):
             "cannot determine multiplicity"
         )
     node_blocks = []
-    for rec, sparse_info in zip(records, record_info):
-        data = rec["data"]
+    for id_node, sparse_info in enumerate(record_info):
+        data = datas[id_node]
         if sparse_info is None:
             node_blocks.append(
                 np.frombuffer(data, dtype=np.uint8).reshape(
@@ -3698,9 +3988,10 @@ def _archive_load_field(field, reader, name, precision, endian):
                 )
             )
             continue
-        local_indices, payload = sparse_info
+        local_indices, bitset_len = sparse_info
         node = np.zeros((node_local_volume, block_bytes), dtype=np.uint8)
         if local_indices:
+            payload = memoryview(data)[bitset_len:]
             selected = np.frombuffer(payload, dtype=np.uint8).reshape(
                 len(local_indices), block_bytes
             )
@@ -3722,7 +4013,7 @@ def _archive_load_field(field, reader, name, precision, endian):
                 "Field.load: archive multiplicity does not match receiver multiplicity"
             )
     field._apply_loaded(total_site, out_mult, arr)
-    return sum(len(rec["data"]) for rec in records)
+    return sum(len(data) for data in datas)
 
 def _make_selected_bitset(local_volume, local_indices):
     nbytes = 1 + (int(local_volume) - 1) // 8
@@ -3770,25 +4061,31 @@ def _archive_save_selected(sf, writer, name, precision, endian, skip_if_exists):
         local_coord = tuple(xg[mu] - coor_node[mu] * node_site[mu] for mu in range(4))
         local_index = _index_from_coordinate(local_coord, node_site)
         node_selected[id_node].append((local_index, row))
-    node_records = []
+    starts = []
+    stops = []
     data_lens = []
+    total_bytes = 0
     for id_node in range(num_node):
         selected = sorted(node_selected[id_node])
         bitset = _make_selected_bitset(node_local_volume, [li for li, _ in selected])
-        chunks = [bitset]
+        data = bytearray(bitset)
         for _, row in selected:
-            chunks.append(point_blocks[row].tobytes())
-        data = b"".join(chunks)
-        raw = _archive_record_bytes(name, total_site, new_size_node, data, sparse=True)
-        node_records.append(raw)
+            data += point_blocks[row].tobytes()
+        fn = _dist_file_name(writer.path, num_node, id_node)
+        start, stop = _append_archive_record(
+            fn, name, total_site, new_size_node, data, sparse=True
+        )
+        starts.append(start)
+        stops.append(stop)
         data_lens.append(len(data))
-    writer._add_record(name, True, total_site, node_records, data_lens)
-    return sum(data_lens)
+        total_bytes += len(data)
+    writer._add_record(name, True, total_site, starts, stops, data_lens)
+    return total_bytes
 
 def _archive_load_selected(sf, reader, name, precision, endian):
     if not reader.has(name):
         raise ValueError(f"SelectedField.load: archive has no field named '{name}'")
-    records = reader.entry(name)
+    records = reader._entries[name]
     for rec in records:
         if rec.get("truncated"):
             raise ValueError(
@@ -3812,6 +4109,7 @@ def _archive_load_selected(sf, reader, name, precision, endian):
     nbytes = 1 + (node_local_volume - 1) // 8
     all_points = []  # (full_index, block bytes)
     per_point_bytes = None
+    total_bytes = 0
     for id_node, rec in enumerate(records):
         if rec["total_site"] != total_site:
             raise ValueError("SelectedField.load: inconsistent total_site across nodes")
@@ -3819,7 +4117,9 @@ def _archive_load_selected(sf, reader, name, precision, endian):
             raise ValueError(
                 "SelectedField.load: archive record size_node does not match geon-info"
             )
-        data = rec["data"]
+        fn = _dist_file_name(reader.path, num_node, id_node)
+        data = _read_archive_record_data(rec, fn)
+        total_bytes += len(data)
         if len(data) < nbytes:
             raise ValueError("SelectedField.load: truncated sparse record bitset")
         bitset = data[:nbytes]
@@ -3908,7 +4208,7 @@ def _archive_load_selected(sf, reader, name, precision, endian):
     sf._fsel = out_fsel
     sf._multiplicity = out_mult
     sf._arr = np.ascontiguousarray(arr)
-    return sum(len(rec["data"]) for rec in records)
+    return total_bytes
 
 # ---------------------------------------------------------------------------
 # SelectedField

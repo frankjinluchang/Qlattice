@@ -290,6 +290,10 @@ class Geometry:
         Geometry(coor_node, size_node, node_site)\n
     where every lattice-size argument is a :class:`Coordinate` (like qlat, a
     plain list is **not** accepted for the ``1``- and ``3``-argument forms).\n
+    The three-argument forms address a single node only: ``size_node`` must
+    be ``[1, 1, 1, 1]`` and the node identifier must be zero (``id_node == 0``
+    or ``coor_node == [0, 0, 0, 0]``).  Other node metadata raises
+    ``ValueError`` instead of being silently discarded.\n
     .. note:: Single-process reference implementation: there is no MPI, so the
        quantities that qlat splits across nodes are the global ones.
        ``total_site``, ``node_site``, ``local_site`` and the volumes are all
@@ -322,18 +326,32 @@ class Geometry:
             size_node = _coordinate_components(args[1])
             node_site = _coordinate_components(args[2])
             if isinstance(args[0], int):
-                # id_node form: the node coordinate is derived from the index.
+                # id_node form.
                 if not isinstance(args[1], Coordinate) or not isinstance(
                     args[2], Coordinate
                 ):
                     raise Exception(f"qlat_ref: Geometry: args={args}")
+                id_node = args[0]
+                coor_node = (0, 0, 0, 0)
             elif isinstance(args[0], Coordinate):
                 if not isinstance(args[1], Coordinate) or not isinstance(
                     args[2], Coordinate
                 ):
                     raise Exception(f"qlat_ref: Geometry: args={args}")
+                id_node = 0
+                coor_node = _coordinate_components(args[0])
             else:
                 raise Exception(f"qlat_ref: Geometry: args={args}")
+            if (
+                tuple(size_node) != (1, 1, 1, 1)
+                or id_node != 0
+                or any(component != 0 for component in coor_node)
+            ):
+                raise ValueError(
+                    "Geometry: single-process qlat_ref requires single-node "
+                    "metadata (size_node=(1, 1, 1, 1), id_node=0, or "
+                    f"coor_node=(0, 0, 0, 0)); got args={args!r}"
+                )
             # total_site = size_node * node_site
             total_site = Coordinate([size_node[mu] * node_site[mu] for mu in range(4)])
             self._init(total_site, node_site, 0)

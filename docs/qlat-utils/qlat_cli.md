@@ -37,8 +37,8 @@ The `lat-data-glimpse` and `lat-data-diff` tools use the single `LatData` class 
 read the `.lat` format (all five element-kind headers and all seven
 `DataType` storage dtypes); old `.lat` files are accepted, old pickles are **not**
 supported (new v1 pickles use a 4-tuple whose dtype element is a `DataType`
-member name).  See [`qlat_lat_data`](qlat_lat_data.md) and
-[the migration guide](../contents/latdata-migration.md).
+member name).  See [`qlat_lat_data`](qlat_lat_data.md) for format and
+compatibility details.
 
 ---
 

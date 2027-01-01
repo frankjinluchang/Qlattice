@@ -27,17 +27,37 @@ The generated archives were then checked with the prebuilt `qlat` oracle in
 Oracle check script: `tmp/ce-io/verify_with_qlat.py`. The `qlat` oracle was
 used only as a black box; no qlat implementation code was copied.
 
+The two repartition expectations were produced from `multi` with the same
+prebuilt `qlat` oracle (now `/nix/store/vk0m4iyyrvkz38k3xpss6bv26vwzc3zf-qlat-jhub-env`,
+the build behind the current `./result-py-local`):
+
+- `multi-to-one`: one-rank `q.eigen_system_repartition([1, 1, 1, 1], ...)`
+  output, 4784-byte node file; independently reproduced by the task-58 block
+  remapper in `tmp/recon-repartition/remap_blocks.py`.
+- `multi-to-four`: one-rank `q.eigen_system_repartition([2, 1, 1, 2], ...)`
+  output, four 1196-byte node files; also matched a two-rank qlat run
+  (`mpiexec -n 2`, target `[2,1,1,2]`) and the same independent remapper.
+
+The target `[1,1,1,1]` was not cross-checked at two ranks because qlat has a
+known collective failure when the target node count is smaller than the MPI
+rank count. The committed tests never import `qlat`; the oracle outputs were
+only used to freeze expected bytes.
+
 ## Archives
 
-All three archives store opaque deterministic payload bytes
+The three input archives store opaque deterministic payload bytes
 `payload(node, j) = ((node + 1) * 37 + j * 11 + 5) & 0xFF`; the payload is
-never interpreted by the archive container.
+never interpreted by the archive container. The two `multi-to-*` expectation
+archives contain the same opaque chunk bytes rearranged for their target node
+grids; their exact output bytes are frozen below.
 
 | Archive | `node_site` | `block_site` | `ls` | `neig` | `nkeep` | `nkeep_single` | FP16 share | `total_site` | `total_node` | blocks/node | node file size | eigen values |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `minimal` | `(2, 2, 2, 2)` | `(2, 2, 2, 2)` | 1 | 1 | 1 | 1 | 24 | `(2, 2, 2, 2)` | 1 | 1 | 776 | `[1.0]` |
 | `multi` | `(4, 2, 2, 2)` | `(2, 2, 2, 2)` | 1 | 2 | 2 | 1 | 2 | `(4, 2, 2, 4)` | 2 | 2 | 2392 | `[1.0, 2.5]` |
 | `legacy-no-gs` | `(2, 2, 2, 2)` | `(2, 2, 2, 2)` | 1 | 1 | 1 | 1 | 24 | `(2, 2, 2, 2)` | 1 | 1 | 776 | `[1.0]` |
+| `multi-to-one` | `(4, 2, 2, 4)` | `(2, 2, 2, 2)` | 1 | 2 | 2 | 1 | 2 | `(4, 2, 2, 4)` | 1 | 4 | 4784 | `[1.0, 2.5]` |
+| `multi-to-four` | `(2, 2, 2, 2)` | `(2, 2, 2, 2)` | 1 | 2 | 2 | 1 | 2 | `(4, 2, 2, 4)` | 4 | 1 | 1196 | `[1.0, 2.5]` |
 
 `minimal` is the documented minimal example (`end_offset = 776`). `multi`
 covers two nodes in two node directories (`00/0000000000.compressed`,
@@ -67,4 +87,13 @@ multi/00/0000000000.compressed     a0d73104689e2dbec63d92e3f37de28051dfb0737b442
 multi/01/0000000001.compressed     2c7581e2522f811f88e8ad72df7643375aa988306a8cd806b5d7224476bdd7c5
 multi/eigen-values.txt             ebd6d253fae413b9d166628d23b8ac82161d66a4613e294ea21ee1e5de6aa59a
 multi/metadata.txt                 d49a45b82ebd3407814907aed1301688ed72b9aee76efea6f2b4558d9170e581
+multi-to-one/00/0000000000.compressed 114c78a4d95b61c3223cc9bf61986be0b3abf41a79394e26516f23c30508de92
+multi-to-one/eigen-values.txt     ebd6d253fae413b9d166628d23b8ac82161d66a4613e294ea21ee1e5de6aa59a
+multi-to-one/metadata.txt         fe06f08106a15d8817d2cd11178b916ecbc64b163a09536ef0e88bad13467689
+multi-to-four/00/0000000000.compressed 7b5b753c296453b5f2c24efe68281dbea99788192b339efbec960f383de3311c
+multi-to-four/01/0000000001.compressed 3f203c32a7ee8082225c0f4d5dfe2914074f61bcd2e6095966fca73e7eb0b274
+multi-to-four/02/0000000002.compressed 8ec6f63f81102b29c574c14be2913755057086e9426cc284908dd875d4a22898
+multi-to-four/03/0000000003.compressed 8f8cb77697443c4afd0121357258b9dcff3500e2121d8dad8de4d32f1c88bb74
+multi-to-four/eigen-values.txt   ebd6d253fae413b9d166628d23b8ac82161d66a4613e294ea21ee1e5de6aa59a
+multi-to-four/metadata.txt       dd37faeaf54cad793d49df0056edd56cd2bdc612be741db54025106cf70ffc37
 ```

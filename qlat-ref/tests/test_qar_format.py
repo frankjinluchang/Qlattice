@@ -41,6 +41,14 @@ def write_volume_set(directory, base_name, volumes, index=None):
         Path(f"{base}.idx").write_bytes(index)
     return base
 
+def read_segments(path, **kwargs):
+    """Materialize all segments through the streaming reader (small tests only)."""
+    reader = qar.read_qar(path, **kwargs)
+    try:
+        return [reader.read_segment(info) for info in reader.iter_segments()]
+    finally:
+        reader.close()
+
 class TestQarSegmentBytes(unittest.TestCase):
     """``QarSegment``, ``parse_qar_bytes`` and ``build_qar``."""
 
@@ -377,13 +385,15 @@ class TestMultiVolumeReading(unittest.TestCase):
         )
 
     def test_read_multi_volume_fixture(self):
-        self.assertEqual(qar.read_qar(FIXTURES / "qar_multi.qar"), MULTI_SEGMENTS)
-        self.assertEqual(qar.read_qar(Path(FIXTURES / "qar_multi.qar")), MULTI_SEGMENTS)
+        self.assertEqual(read_segments(FIXTURES / "qar_multi.qar"), MULTI_SEGMENTS)
+        self.assertEqual(
+            read_segments(Path(FIXTURES / "qar_multi.qar")), MULTI_SEGMENTS
+        )
 
     def test_read_multi_volume_without_index_scans_volumes(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             base = write_volume_set(tmpdir, "archive.qar", [MULTI_QAR, MULTI_V1])
-            self.assertEqual(qar.read_qar(base), MULTI_SEGMENTS)
+            self.assertEqual(read_segments(base), MULTI_SEGMENTS)
             self.assertFalse(Path(f"{base}.idx").exists())
 
     def test_partial_index_still_returns_uncovered_records(self):
@@ -401,7 +411,7 @@ class TestMultiVolumeReading(unittest.TestCase):
                         [MULTI_QAR, MULTI_V1],
                     )
                     qar.write_qar_index(f"{base}.idx", subset)
-                    self.assertEqual(qar.read_qar(base), MULTI_SEGMENTS)
+                    self.assertEqual(read_segments(base), MULTI_SEGMENTS)
 
     def test_volume_gap_is_reported(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -417,7 +427,7 @@ class TestMultiVolumeReading(unittest.TestCase):
             (Path(tmpdir) / "archive.qar.v0").write_bytes(b"ignored")
             (Path(tmpdir) / "archive.qar.v1.bak").write_bytes(b"ignored")
             (Path(tmpdir) / "archive.qar.vx").write_bytes(b"ignored")
-            self.assertEqual(qar.read_qar(base), MULTI_SEGMENTS)
+            self.assertEqual(read_segments(base), MULTI_SEGMENTS)
 
     def test_index_entry_for_nonexistent_volume_is_reported(self):
         entries = qar.parse_qar_index(MULTI_IDX)
@@ -448,8 +458,8 @@ class TestReadWriteFiles(unittest.TestCase):
             archive_bytes = base.read_bytes()
             self.assertEqual(archive_bytes, qar.build_qar(segments))
             self.assertEqual(index.read_bytes(), qar.build_qar_index(archive_bytes))
-            self.assertEqual(qar.read_qar(base), segments)
-            self.assertEqual(qar.read_qar(str(base)), segments)
+            self.assertEqual(read_segments(base), segments)
+            self.assertEqual(read_segments(str(base)), segments)
             self.assertEqual(
                 qar.read_qar_index(index),
                 qar.parse_qar_index(index.read_bytes()),
@@ -465,7 +475,7 @@ class TestReadWriteFiles(unittest.TestCase):
             qar.write_qar(base, (segment for segment in segments))
             self.assertTrue(base.is_file())
             self.assertTrue(Path(f"{base}.idx").is_file())
-            self.assertEqual(qar.read_qar(base), segments)
+            self.assertEqual(read_segments(base), segments)
 
     def test_write_without_index_removes_stale_index(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -476,7 +486,7 @@ class TestReadWriteFiles(unittest.TestCase):
             qar.write_qar(base, replacement, with_index=False)
             self.assertFalse(Path(f"{base}.idx").exists())
             self.assertEqual(base.read_bytes(), qar.build_qar(replacement))
-            self.assertEqual(qar.read_qar(base), replacement)
+            self.assertEqual(read_segments(base), replacement)
 
     def test_write_replaces_stale_multi_volume_set(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -488,7 +498,7 @@ class TestReadWriteFiles(unittest.TestCase):
             qar.write_qar(base, replacement)
             self.assertFalse(Path(f"{base}.v1").exists())
             self.assertTrue(Path(f"{base}.idx").exists())
-            self.assertEqual(qar.read_qar(base), replacement)
+            self.assertEqual(read_segments(base), replacement)
 
     def test_index_file_helpers_round_trip(self):
         entries = qar.parse_qar_index(BASIC_IDX)
@@ -537,7 +547,7 @@ class TestReadWriteFiles(unittest.TestCase):
                 qar.QarFormatError, "not the start of a QAR segment"
             ):
                 qar.read_qar(base)
-            self.assertEqual(qar.read_qar(base, use_index=False), BASIC_SEGMENTS)
+            self.assertEqual(read_segments(base, use_index=False), BASIC_SEGMENTS)
             renamed = [replace(good_entries[0], name=b"fn-z")] + good_entries[1:]
             qar.write_qar_index(index, renamed)
             with self.assertRaisesRegex(
@@ -547,7 +557,7 @@ class TestReadWriteFiles(unittest.TestCase):
             index.write_bytes(b"not an index")
             with self.assertRaises(qar.QarFormatError):
                 qar.read_qar(base)
-            self.assertEqual(qar.read_qar(base, use_index=False), BASIC_SEGMENTS)
+            self.assertEqual(read_segments(base, use_index=False), BASIC_SEGMENTS)
 
     def test_read_missing_archive(self):
         with tempfile.TemporaryDirectory() as tmpdir:

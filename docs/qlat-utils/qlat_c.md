@@ -244,7 +244,7 @@ a viewed slot (dropping a shared reference is allowed; test
 `test_shared_viewed_selection_metadata_replacement_succeeds`); many Cython
 structural helpers check `get_view_count() > 0` unconditionally and `LatData`
 mutators raise unconditionally while `view_count > 0`; in-place writes under a
-view remain allowed. Current evidence is the task-67 default verification: the default `--group tests` gate exits 0 (all builds), and the Nix install checks report qlat-utils **709 passed, 3356 subtests**, qlat **274 passed, 1133 subtests**, qlat-ref **444 passed, 423 subtests** and repo-tests **7 passed, 2 subtests** (0 skipped). Direct suites report the same test counts (the runtime environment lacks `pytest-subtests`, so direct runs have no subtest counts). The task-67 reduction change was additionally checked in a local `--variant cuda` build: the Nix install check reported qlat **274 passed, 1133 subtests** with the accelerator path on the host GPU, the focused direct run of `test_field_reduce.py` in that environment reported **10 passed, 80 subtests**, and the affected `--cuda` examples (`gf-flow-topo`, `gf-utils`, `field-utils`, `hmc-pions`, `cqlat-fthmc`, `cqlat-selected-field`, `gauge-fixing`, `flow-and-smear`, `smear-api`) plus C++ `field-rng-tests` all passed with zero reference `.log`/`.log.json` changes; cudasupport was not rerun. `lint.py --check` on changed files reports no changes needed and `git diff --check` is clean. Known residual
+view remain allowed. Current evidence is the task-82 final-gate default verification: the final rebuild (13 builds) and the full `--group tests` gate (11 builds) both exit 0, and the Nix install checks report qlat-utils **710 passed, 3357 subtests**, qlat **304 passed, 1233 subtests**, qlat-ref **600 passed, 783 subtests** (38.92 s) and repo-tests **7 passed, 2 subtests** (0 skipped). Direct suites report the same test counts (the runtime environment lacks `pytest-subtests`, so direct runs have no subtest counts). The task-67 reduction change was additionally checked in a local `--variant cuda` build: the Nix install check reported qlat **274 passed, 1133 subtests** with the accelerator path on the host GPU, the focused direct run of `test_field_reduce.py` in that environment reported **10 passed, 80 subtests**, and the affected `--cuda` examples (`gf-flow-topo`, `gf-utils`, `field-utils`, `hmc-pions`, `cqlat-fthmc`, `cqlat-selected-field`, `gauge-fixing`, `flow-and-smear`, `smear-api`) plus C++ `field-rng-tests` all passed with zero reference `.log`/`.log.json` changes; cudasupport was not rerun. `lint.py --check` on changed files reports no changes needed and `git diff --check` is clean. Known residual
 limitations: the legacy `qlat/qlat/include/qlat/vector_utils/` helpers use
 explicit `Cpu`/`Acc` storage and have no managed staging, and are not migrated
 to `Both` for payloads; raw host-pointer extraction in
@@ -397,10 +397,8 @@ The old typed Python names (`LatDataRealF`, `LatDataInt`, `LatDataLong`,
 `load_lat_data_real_f`, `load_lat_data_int`, `load_lat_data_long`) and dtype
 alias strings are removed; the C++ concrete container structs are replaced by
 element-tagged `LatDataT<Element>`. See
-[`qlat_utils.lat_data`](qlat_lat_data.md) and
-[the migration guide](../contents/latdata-migration.md) for details, `.lat`
-compatibility, the v1 4-tuple pickle state and the old-pickle rejection
-policy.
+[`qlat_utils.lat_data`](qlat_lat_data.md) for details, `.lat` compatibility,
+the v1 4-tuple pickle state and the old-pickle rejection policy.
 
 ## Examples
 

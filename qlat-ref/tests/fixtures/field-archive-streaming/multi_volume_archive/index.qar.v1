@@ -1,0 +1,22 @@
+#!/usr/bin/env qar-glimpse
+
+QAR-FILE 1 0 25
+2
+
+8
+field_02
+dense
+378
+567
+
+
+QAR-FILE 1 0 25
+3
+
+8
+field_03
+dense
+567
+756
+
+

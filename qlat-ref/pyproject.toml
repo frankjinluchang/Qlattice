@@ -27,14 +27,14 @@ test = [
 
 [tool.pytest.ini_options]
 # ``cd qlat-ref && python3 -m pytest`` runs the whole suite on several cores.
-# The suite is 543 tests in 20 modules, all run by default (0 skipped), and
-# needs only numpy: it is qlat-free.
+# The suite is 600 tests (783 subtests) in 22 modules, all run by default
+# (0 skipped), and needs only numpy: it is qlat-free.
 # The cross-checks against a live qlat live in ``qlat/tests/`` (they depend on
 # qlat_ref as a check-time dependency), so nothing here imports qlat.
 testpaths = [ 'tests' ]
 # -n auto            one worker per CPU ...
-# --maxprocesses=8   ... but never more than 8.  The suite is 20 files, so
-#                    beyond ~20 workers the only thing that grows is startup
+# --maxprocesses=8   ... but never more than 8.  The suite is 22 files, so
+#                    beyond ~22 workers the only thing that grows is startup
 #                    cost, and the cap keeps a 64-core host from spawning 64
 #                    interpreters.
 # --dist loadfile    every test *file* goes to exactly one worker, the setting

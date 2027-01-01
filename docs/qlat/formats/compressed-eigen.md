@@ -55,6 +55,11 @@ properties. The separate module-level functions
 `q.check_compressed_eigen_vectors(path)` and
 `q.eigen_system_repartition(new_size_node, path, path_new="")` operate on
 archive paths and are not methods of `CompressedEigenSystemData`.
+The pure-NumPy `qlat_ref.compressed_eigen` module provides a serial
+`eigen_system_repartition` with the same call signature (also re-exported as
+`qlat_ref.eigen_system_repartition`); it does not provide
+`check_compressed_eigen_vectors` or FP16 encoding. See
+[Repartitioning](#repartitioning).
 
 The loaded node payload bytes are preserved: `load` reads them and `save`
 writes the same bytes back without re-encoding, compressing, decompressing or
@@ -490,7 +495,117 @@ The separate module-level helper `q.check_compressed_eigen_vectors(path)`
 checks all node CRCs from the metadata and returns `True` if a mismatch is
 found; on mismatch it renames `metadata.txt` to `metadata.txt.wrong_crc`.
 `q.eigen_system_repartition` is the separate helper for rewriting an archive
-on another node grid.
+on another node grid; see [Repartitioning](#repartitioning) for the API,
+target-grid rules, return values and the qlat/qlat_ref differences.
+
+## Repartitioning
+
+`q.eigen_system_repartition(new_size_node, path, path_new="")` (C++
+`eigen_system_repartition`) and the pure-NumPy
+`qlat_ref.eigen_system_repartition(...)` rewrite an archive on another node
+grid. Both are module-level helpers, not methods of
+`CompressedEigenSystemData`. `qlat_ref` exports the function from both
+`qlat_ref` and `qlat_ref.compressed_eigen`, and its implementation is serial,
+strict and transactional.
+
+`new_size_node` is the target node grid: the number of nodes in each of the
+four directions (the new `total_site / node_site`). `qlat_ref` accepts a
+`Coordinate` or a four-element list or tuple of positive integers; other
+shapes, `bool`, non-integer and non-positive components raise `ValueError`.
+`qlat_ref` does not treat an empty grid as a keep-current sentinel. `path` is
+the source archive directory and `path_new` the destination; both follow the
+same `str`/`bytes`/`os.PathLike` rules as `CompressedEigenSystemData` (a wrong
+type raises `TypeError`, and an empty source path or embedded NUL raises
+`ValueError`). An empty `path_new` (the default) or a `path_new` equal to
+`path` after trailing-slash removal rewrites `path` in place; any other
+`path_new` writes a separate archive.
+
+For each axis `i`, the target grid must divide the archive `total_site` and
+leave a node extent divisible by `block_site`:
+
+```text
+total_site[i] % new_size_node[i] == 0
+(total_site[i] // new_size_node[i]) % block_site[i] == 0
+```
+
+The new layout is:
+
+```text
+new_node_site[i]  = total_site[i] // new_size_node[i]
+new_node_block[i] = new_node_site[i] // block_site[i]
+new_total_node    = volume(new_size_node)
+new_blocks        = volume(new_node_block)
+```
+
+`block_site`, `ls`, `neig`, `nkeep`, `nkeep_single`,
+`FP16_COEF_EXP_SHARE_FLOATS` and `total_site` are unchanged; `node_site`,
+`node_block`, `blocks`, the node file count and the `crc32` list are updated.
+The target grid may have fewer or more nodes than the source. For example, for
+the `multi` fixture with `total_site = (4, 2, 2, 4)`,
+`block_site = (2, 2, 2, 2)` and source node grid `(1, 1, 1, 2)`, target
+`(1, 1, 1, 1)` gives `node_site = (4, 2, 2, 4)` and `blocks = 4`, while target
+`(2, 1, 1, 2)` gives `node_site = (2, 2, 2, 2)`, `blocks = 1` and four nodes.
+
+Repartitioning is a raw block rearrangement: no basis or coefficient value is
+decoded, converted or re-encoded. For each global block coordinate, the source
+node file supplies the single-precision basis chunk, the FP16 basis chunk and
+one coefficient chunk per eigenvector. For each target node, the chunks of its
+assigned global blocks are reassembled in x-fastest local-block order in the
+documented [Node file layout](#node-file-layout): all single-precision bases
+for the node, all FP16 bases, then each eigenvector's coefficients in
+local-block order. Each new node file gets a fresh CRC-32. `metadata.txt` is
+written canonically with the updated `s[0..3]`, `nb[0..3]` and `blocks`, the
+new node count and uppercase `crc32[0..new_total_node-1]` entries, and all
+`gs[0..4]` lines. `eigen-values.txt` is copied byte-for-byte from the validated
+source without reformatting. A change of grid or a separate output therefore
+writes canonical metadata (including resolving missing legacy `gs` lines); a
+same-grid in-place call is a true no-op that leaves the archive untouched. The
+output tree contains only `metadata.txt`, `eigen-values.txt` and the new node
+files; unrelated source files are not copied, and a grid-changing in-place
+rewrite replaces the whole source directory.
+
+For valid calls, both APIs return a Python `bool` with the same meaning:
+
+| Condition | Result |
+|---|---|
+| Successful separate or in-place rewrite | `False` |
+| Same-grid in-place call (valid source; no files changed) | `True` |
+| Source path (after trailing-slash removal) ends in `.tmp` | `True`, without reading or writing the archive |
+| Separate `path_new` already exists | `False`, without writing; the existing path is untouched |
+
+A separate `path_new` with the same grid as the source writes a new canonical
+copy and returns `False`.
+
+`qlat_ref` validates the source archive completely (metadata, eigen-values,
+node files, sizes and CRCs) and validates the target geometry before writing.
+A missing `metadata.txt` or `eigen-values.txt` raises `FileNotFoundError`;
+malformed metadata or eigen-values, a node read/size/CRC failure, or an
+invalid target grid raises `ValueError`. These errors create no destination
+and leave the source unchanged. Output for a separate destination is staged in
+a unique sibling temporary directory and renamed into place only when
+complete; an in-place rewrite uses a unique sibling staging directory and a
+backup, and restores the source if the swap fails. No fixed-name temporary
+directory is left behind.
+
+Except for the `.tmp` shortcut, `qlat_ref` loads and validates the source
+before its same-grid no-op and existing-destination checks, so an invalid source
+archive raises rather than returning `True` or `False`; qlat performs both
+checks without validating every node file/CRC or the eigen-values.
+
+The error paths differ from qlat's helper. qlat is collective and uses
+fixed-name `-repartition-new.tmp` and `-repartition-old.tmp` directories. It
+creates a destination directory before finishing validation and can leave
+partial output on errors; a missing `metadata.txt` only warns and returns
+`True`, and malformed `eigen-values.txt` is copied without validation. Its
+source CRC assertion runs after the new node files have been written, so a CRC
+failure can leave those files in the destination. qlat also fails collectively
+when the target node count is smaller than the MPI rank count, and invalid
+target grids can hit a C++ `Qassert` (raised as `ValueError` through Python)
+or `SIGFPE` (for example a zero component). `qlat_ref` has no MPI or
+rank/node-count constraint and raises `ValueError` for those target grids
+before writing. (The same target-grid constraints apply to valid qlat calls.)
+`qlat_ref` still does not implement `check_compressed_eigen_vectors` or FP16
+encoding.
 
 ## Validation, errors, and compatibility
 
@@ -589,7 +704,9 @@ qlat" and the `qlat_ref.compressed_eigen` docstring.
   `fp_map`/`fp_unmap`/`unmap_fp16_exp`/`fp_16_size`, and the
   `CompressedEigenSystemData` class.
 - `qlat/qlat/lib/commpressed-eigen-io.cpp` — metadata/eigenvalue
-  reading/writing, block and node file layout, FP16 decoding and CRC logic.
+  reading/writing, block and node file layout, FP16 decoding, CRC logic and the
+  repartition helpers (`eigen_system_repartition`,
+  `resize_compressed_eigen_vectors`).
 - `qlat-utils/qlat_utils/include/qlat-utils/show.h` — shared `reads` and
   strict `read_crc32` parsing helpers used by the metadata reader.
 - `qlat/qlat/include/qlat/field-archive.h` — node-directory naming
@@ -598,7 +715,10 @@ qlat" and the `qlat_ref.compressed_eigen` docstring.
 - `qlat/qlat/fields_io.py`, `qlat/qlat/fields_io_core.pyx`,
   `qlat/qlat/fields_io_core.pxd` — Python handle, path validation and Cython
   bindings.
-- `qlat-ref/qlat_ref/compressed_eigen.py` — pure-Python reference loader and
-  writer; its module docstring lists known deviations from qlat.
+- `qlat-ref/qlat_ref/compressed_eigen.py` — pure-Python reference loader,
+  writer and serial `eigen_system_repartition`; its module docstring lists
+  known deviations from qlat.
 - `qlat/tests/test_compressed_eigen.py` — public API, archive round-trip and
   error tests at one and two ranks.
+- `qlat-ref/tests/test_compressed_eigen_format.py` — reference format tests,
+  including the frozen repartition expectations.

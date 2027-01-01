@@ -56,8 +56,8 @@ values only (or `None` where optional). `DEFAULT_DTYPE` is
 singletons. `to_numpy().dtype` and `np.asarray(ld).dtype` are `np.dtype`
 objects. The old typed-name shims (`LatDataRealF`, `LatDataInt`,
 `LatDataLong`) and typed factories/loaders are removed; use `DataType` with
-the single class. See [`qlat_lat_data`](../qlat-utils/qlat_lat_data.md) and the
-[migration guide](latdata-migration.md).
+the single class. See [`qlat_lat_data`](../qlat-utils/qlat_lat_data.md) for the
+current API and compatibility details.
 
 Python `LatData` arithmetic operators and `set_zero()` are removed; use the
 writable zero-copy view `np.asarray(ld)` (`view[...] = 0`, `view += ...`,

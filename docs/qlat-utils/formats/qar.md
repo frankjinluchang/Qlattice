@@ -52,13 +52,32 @@ folder.qar.v3
 
 Each file is a valid `qar` file on its own, but only contains a portion of the content of the original folder.
 
-Environment variable `q_qar_multi_vol_max_size` controls the size of the each `qar` volume file.
-
 Volume 0 is the base `folder.qar`; volume `n` (n >= 1) is `folder.qar.vN`. A single file is never split across volumes.
 
 On read, volumes are discovered by trying volume 0, then `.v1`, `.v2`, ... and
 stopping at the first missing companion; a gap therefore hides later volumes
 (see [Reader tolerance and qlat-ref strictness](#reader-tolerance-and-qlat-ref-strictness)).
+
+The `qlat_utils` writer takes its default rotation threshold from the environment
+variable `q_qar_multi_vol_max_size` (500,000,000,000 bytes when unset).  Its
+`set_qar_multi_vol_max_size` setter accepts zero or a negative value, which
+disables rotation; resetting it to `None` restores the environment-aware
+default.  Before writing each segment the writer compares the current volume's
+end offset (already-written headers included) plus the segment payload length
+with the threshold.  If the sum exceeds it, the writer starts the next `.vN`
+volume; the incoming segment's own header is not part of that comparison.  A
+segment is never split, so one oversized segment can make its volume larger
+than the threshold.
+
+Because the check also runs before the first segment, the `qlat_utils` writer can
+rotate an oversized first segment to `.v1`, leaving volume 0 as a header-only
+base file.  The pure-NumPy `qlat_ref` writer deliberately does not emit that
+shape: an oversized first segment stays on the non-empty base, so its generated
+index begins at volume 0.  The `qlat_ref` reader accepts both shapes.  The
+reference threshold is positive-integer-only, ignores
+`q_qar_multi_vol_max_size`, and `set_qar_multi_vol_max_size(None)` restores a
+fixed 500 GB default; see the
+[qlat_ref overview](../../qlat-ref/qlat_ref_overview.md#multi-volume-rotation-and-configuration).
 
 ## Note
 
@@ -324,9 +343,15 @@ The pure-NumPy [`qlat_ref`](../../qlat-ref/qlat_ref_overview.md) reader
 for a missing companion volume in a volume set, and for a companion index that
 does not match the scanned records. `read_qar(..., use_index=False)` skips the
 index check (so a stale `.qar.idx` does not block reading) but not the
-archive-body checks. These strict-reader choices are documented in the
-`qlat_ref.qar` module docstring and belong with the other known deviations in
-the qlat-ref documentation
+archive-body checks.  The reader scans segment headers without reading info or
+payload bytes and reads payloads only through explicit methods; the optional
+companion index is validated incrementally.  Index order and coverage are not
+constrained: an index may start at a later volume, and segments not covered by
+it remain listed.  The reader's streaming API and the writer's multi-volume
+behavior are summarized under [Multiple volumes](#multiple-volumes) and in the
+[qlat_ref overview](../../qlat-ref/qlat_ref_overview.md#streaming-qar-and-field-archive-io).
+These strict-reader choices are documented in the `qlat_ref.qar` module docstring
+and belong with the other known deviations in the qlat-ref documentation
 ([qlat_ref overview](../../qlat-ref/qlat_ref_overview.md), "Known Deviations
 from qlat"); this page records the qlat_utils tolerance and only the contrast
 needed to read its own format.

@@ -13,8 +13,15 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
-from qlat_ref.compressed_eigen import CompressedEigenSystemData
+import qlat_ref
+from qlat_ref import compressed_eigen
+from qlat_ref.base import Coordinate
+from qlat_ref.compressed_eigen import (
+    CompressedEigenSystemData,
+    eigen_system_repartition,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "compressed-eigen"
 
@@ -25,6 +32,10 @@ def read_tree(root):
         for path in sorted(Path(root).rglob("*"))
         if path.is_file()
     }
+
+def entry_names(root):
+    """Return the sorted entry names directly under ``root``."""
+    return sorted(path.name for path in Path(root).iterdir())
 
 def write_bytes(path, data):
     path = Path(path)
@@ -897,6 +908,420 @@ class TestManyNodesAndLegacyGrids(_CompressedEigenCase):
         self.assertIn(b"gs[4] = 1\n", saved_meta)
         self.assertEqual((out / "eigen-values.txt").read_bytes(), b"0\n")
         self.assertEqual((out / "00" / "0000000000.compressed").read_bytes(), b"")
+
+class TestRepartition(_CompressedEigenCase):
+    def isolated_copy(self, fixture, case_name):
+        parent = self.tmp / case_name
+        parent.mkdir()
+        source = parent / fixture
+        shutil.copytree(FIXTURES / fixture, source)
+        return parent, source
+
+    def test_root_export_and_module_all(self):
+        self.assertIs(qlat_ref.eigen_system_repartition, eigen_system_repartition)
+        self.assertIn("eigen_system_repartition", compressed_eigen.__all__)
+        self.assertIn("eigen_system_repartition", qlat_ref.__all__)
+
+    def test_multi_to_one_matches_frozen_expected_and_metadata(self):
+        parent, source = self.isolated_copy("multi", "to-one")
+        source_tree = read_tree(source)
+        dest = parent / "out"
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 1], source, dest))
+        self.assertEqual(read_tree(dest), read_tree(FIXTURES / "multi-to-one"))
+        self.assertEqual(read_tree(source), source_tree)
+        self.assertEqual(entry_names(parent), ["multi", "out"])
+        obj = CompressedEigenSystemData().load(dest)
+        self.assertEqual(obj.node_site, (4, 2, 2, 4))
+        self.assertEqual(obj.block_site, (2, 2, 2, 2))
+        self.assertEqual(obj.ls, 1)
+        self.assertEqual(obj.node_block, (2, 1, 1, 2))
+        self.assertEqual(obj.neig, 2)
+        self.assertEqual(obj.nkeep, 2)
+        self.assertEqual(obj.nkeep_single, 1)
+        self.assertEqual(obj.nkeep_fp16, 1)
+        self.assertEqual(obj.blocks, 4)
+        self.assertEqual(obj.fp16_coef_exp_share_floats, 2)
+        self.assertEqual(obj.total_site, (4, 2, 2, 4))
+        self.assertEqual(obj.total_node, 1)
+        self.assertEqual(obj.eigen_values, (1.0, 2.5))
+        payload = (dest / "00" / "0000000000.compressed").read_bytes()
+        self.assertEqual(len(payload), 4784)
+        self.assertEqual(obj.crc32, (zlib.crc32(payload) & 0xFFFFFFFF,))
+        self.assertEqual(
+            (dest / "eigen-values.txt").read_bytes(),
+            (source / "eigen-values.txt").read_bytes(),
+        )
+        self.assertEqual(list(dest.rglob("*.partial")), [])
+
+    def test_multi_to_four_nodes_matches_frozen_expected(self):
+        parent, source = self.isolated_copy("multi", "to-four")
+        dest = parent / "out"
+        self.assertFalse(
+            eigen_system_repartition((2, 1, 1, 2), os.fsencode(source), dest)
+        )
+        self.assertEqual(read_tree(dest), read_tree(FIXTURES / "multi-to-four"))
+        self.assertEqual(
+            entry_names(dest),
+            [
+                "00",
+                "01",
+                "02",
+                "03",
+                "eigen-values.txt",
+                "metadata.txt",
+            ],
+        )
+        self.assertEqual(entry_names(parent), ["multi", "out"])
+        obj = CompressedEigenSystemData().load(dest)
+        self.assertEqual(obj.node_site, (2, 2, 2, 2))
+        self.assertEqual(obj.block_site, (2, 2, 2, 2))
+        self.assertEqual(obj.node_block, (1, 1, 1, 1))
+        self.assertEqual(obj.blocks, 1)
+        self.assertEqual(obj.total_site, (4, 2, 2, 4))
+        self.assertEqual(obj.total_node, 4)
+        self.assertEqual(obj.eigen_values, (1.0, 2.5))
+        crcs = []
+        for index in range(4):
+            payload = (
+                dest / ("%02d" % index) / ("%010d.compressed" % index)
+            ).read_bytes()
+            self.assertEqual(len(payload), 1196)
+            crcs.append(zlib.crc32(payload) & 0xFFFFFFFF)
+        self.assertEqual(obj.crc32, tuple(crcs))
+
+    def test_target_forms_and_round_trip(self):
+        parent, source = self.isolated_copy("multi", "forms")
+        forms = (
+            ("coordinate", Coordinate([1, 1, 1, 1])),
+            ("list", [1, 1, 1, 1]),
+            ("tuple", (1, 1, 1, 1)),
+        )
+        for label, target in forms:
+            with self.subTest(target=label):
+                dest = parent / ("out-" + label)
+                self.assertFalse(eigen_system_repartition(target, source, dest))
+                self.assertEqual(read_tree(dest), read_tree(FIXTURES / "multi-to-one"))
+        roundtrip = parent / "roundtrip"
+        self.assertFalse(
+            eigen_system_repartition([1, 1, 1, 2], parent / "out-coordinate", roundtrip)
+        )
+        self.assertEqual(read_tree(roundtrip), read_tree(FIXTURES / "multi"))
+        self.assertEqual(
+            entry_names(parent),
+            ["multi", "out-coordinate", "out-list", "out-tuple", "roundtrip"],
+        )
+
+    def test_in_place_with_default_and_explicit_paths(self):
+        parent, source = self.isolated_copy("multi", "in-place")
+        before = read_tree(source)
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 1], source, ""))
+        self.assertEqual(read_tree(source), read_tree(FIXTURES / "multi-to-one"))
+        self.assertNotEqual(read_tree(source), before)
+        self.assertEqual(entry_names(parent), ["multi"])
+        self.assertEqual(list(parent.rglob("*.partial")), [])
+        parent2, source2 = self.isolated_copy("multi", "in-place-explicit")
+        self.assertFalse(
+            eigen_system_repartition(
+                (1, 1, 1, 1), str(source2) + "/", str(source2) + "/"
+            )
+        )
+        self.assertEqual(read_tree(source2), read_tree(FIXTURES / "multi-to-one"))
+        self.assertEqual(entry_names(parent2), ["multi"])
+
+    def test_same_grid_noop_copy_and_legacy_canonicalization(self):
+        parent, source = self.isolated_copy("multi", "noop")
+        before = read_tree(source)
+        before_entries = entry_names(parent)
+        for label, path_new in (
+            ("default", ""),
+            ("source", source),
+            ("source-slash", str(source) + "/"),
+        ):
+            with self.subTest(path_new=label):
+                self.assertTrue(
+                    eigen_system_repartition([1, 1, 1, 2], source, path_new)
+                )
+                self.assertEqual(read_tree(source), before)
+                self.assertEqual(entry_names(parent), before_entries)
+        copy_dest = parent / "copy"
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 2], source, copy_dest))
+        self.assertEqual(read_tree(copy_dest), read_tree(FIXTURES / "multi"))
+        self.assertEqual(read_tree(source), before)
+        self.assertEqual(entry_names(parent), ["copy", "multi"])
+        legacy_parent, legacy = self.isolated_copy("legacy-no-gs", "legacy")
+        legacy_before = read_tree(legacy)
+        self.assertTrue(eigen_system_repartition([1, 1, 1, 1], legacy, ""))
+        self.assertEqual(read_tree(legacy), legacy_before)
+        self.assertEqual(entry_names(legacy_parent), ["legacy-no-gs"])
+        legacy_out = legacy_parent / "out"
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 1], legacy, legacy_out))
+        self.assertEqual(read_tree(legacy_out), read_tree(FIXTURES / "minimal"))
+        self.assertEqual(entry_names(legacy_parent), ["legacy-no-gs", "out"])
+
+    def test_existing_destination_skip_and_tmp_source(self):
+        parent, source = self.isolated_copy("multi", "existing")
+        before_source = read_tree(source)
+        dest = parent / "existing-out"
+        dest.mkdir()
+        (dest / "keep.txt").write_bytes(b"keep")
+        entries_with_dir = entry_names(parent)
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 1], source, dest))
+        self.assertEqual(read_tree(source), before_source)
+        self.assertEqual(read_tree(dest), {"keep.txt": b"keep"})
+        self.assertEqual(entry_names(parent), entries_with_dir)
+        dest_file = parent / "existing-file"
+        dest_file.write_bytes(b"leave me")
+        entries_with_file = entry_names(parent)
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 1], source, dest_file))
+        self.assertEqual(dest_file.read_bytes(), b"leave me")
+        self.assertEqual(entry_names(parent), entries_with_file)
+        tmp_parent = self.tmp / "tmp-noop"
+        tmp_parent.mkdir()
+        tmp_source = tmp_parent / "archive.tmp"
+        shutil.copytree(FIXTURES / "multi", tmp_source)
+        tmp_before = read_tree(tmp_source)
+        tmp_out = tmp_parent / "out"
+        self.assertTrue(eigen_system_repartition([1, 1, 1, 1], tmp_source, tmp_out))
+        self.assertEqual(read_tree(tmp_source), tmp_before)
+        self.assertEqual(entry_names(tmp_parent), ["archive.tmp"])
+        self.assertFalse(tmp_out.exists())
+        missing_tmp = tmp_parent / "missing.tmp"
+        self.assertTrue(
+            eigen_system_repartition(
+                [1, 1, 1, 1], missing_tmp, tmp_parent / "missing-out"
+            )
+        )
+        self.assertEqual(entry_names(tmp_parent), ["archive.tmp"])
+
+    def test_rejects_invalid_target_grids_without_output(self):
+        parent, source = self.isolated_copy("multi", "invalid-target")
+        source_before = read_tree(source)
+        baseline_entries = entry_names(parent)
+        bad_targets = (
+            ("none", None),
+            ("empty-list", []),
+            ("short", [1, 1, 1]),
+            ("long", [1, 1, 1, 1, 1]),
+            ("string", "1,1,1,1"),
+            ("scalar", 7),
+            ("bool", True),
+            ("object", object()),
+            ("zero", [1, 1, 1, 0]),
+            ("negative", [1, 1, 1, -1]),
+            ("bool-component", [1, 1, 1, True]),
+            ("float-component", [1, 1, 1, 2.0]),
+            ("string-component", [1, 1, 1, "2"]),
+            ("none-component", [1, 1, 1, None]),
+            ("coordinate-zero", Coordinate([0, 1, 1, 1])),
+            ("coordinate-negative", Coordinate([-1, 1, 1, 1])),
+            ("not-divisible", [3, 1, 1, 1]),
+            ("not-divisible-time", [1, 1, 1, 3]),
+            ("misaligned", [2, 2, 1, 1]),
+            ("too-many-nodes", [1, 1, 1, 4]),
+            ("too-many-nodes-x", [4, 1, 1, 1]),
+        )
+        for label, target in bad_targets:
+            with self.subTest(case=label):
+                dest = parent / ("out-" + label)
+                with self.assertRaises(ValueError):
+                    eigen_system_repartition(target, source, dest)
+                self.assertFalse(dest.exists())
+                self.assertEqual(read_tree(source), source_before)
+                self.assertEqual(entry_names(parent), baseline_entries)
+        for label, target in (
+            ("not-divisible-time", [1, 1, 1, 3]),
+            ("zero", [1, 1, 1, 0]),
+        ):
+            with self.subTest(case="in-place-" + label):
+                with self.assertRaises(ValueError):
+                    eigen_system_repartition(target, source, "")
+                self.assertEqual(read_tree(source), source_before)
+                self.assertEqual(entry_names(parent), baseline_entries)
+
+    def test_source_errors_are_transactional(self):
+        def bad_node_crc(root):
+            path = root / "01" / "0000000001.compressed"
+            data = bytearray(path.read_bytes())
+            data[0] ^= 1
+            path.write_bytes(bytes(data))
+        #
+        def bad_metadata_crc(root):
+            replace_metadata_line(root, "crc32[1]", "00000000")
+        #
+        def truncate_node(root):
+            path = root / "01" / "0000000001.compressed"
+            path.write_bytes(path.read_bytes()[:-1])
+        #
+        cases = (
+            (
+                "missing-metadata",
+                lambda root: (root / "metadata.txt").unlink(),
+                FileNotFoundError,
+            ),
+            (
+                "missing-eigen",
+                lambda root: (root / "eigen-values.txt").unlink(),
+                FileNotFoundError,
+            ),
+            (
+                "malformed-metadata",
+                lambda root: (root / "metadata.txt").write_bytes(b"garbage\n"),
+                ValueError,
+            ),
+            (
+                "malformed-eigen",
+                lambda root: (root / "eigen-values.txt").write_bytes(b"one\n"),
+                ValueError,
+            ),
+            (
+                "wrong-eigen-count",
+                lambda root: (root / "eigen-values.txt").write_bytes(b"1\n1.0\n"),
+                ValueError,
+            ),
+            (
+                "missing-node",
+                lambda root: (root / "01" / "0000000001.compressed").unlink(),
+                ValueError,
+            ),
+            ("truncated-node", truncate_node, ValueError),
+            ("bad-node-crc", bad_node_crc, ValueError),
+            ("bad-metadata-crc", bad_metadata_crc, ValueError),
+        )
+        for label, mutate, error in cases:
+            with self.subTest(case=label):
+                mutated = self.mutated_fixture(mutate, name="multi")
+                snapshot = read_tree(mutated)
+                for mode in ("separate", "in-place"):
+                    with self.subTest(case=label, mode=mode):
+                        parent = self.tmp / ("error-" + label + "-" + mode)
+                        parent.mkdir()
+                        source = parent / "source"
+                        shutil.copytree(mutated, source)
+                        entries = entry_names(parent)
+                        with self.assertRaises(error):
+                            if mode == "separate":
+                                eigen_system_repartition(
+                                    [1, 1, 1, 1], source, parent / "out"
+                                )
+                            else:
+                                eigen_system_repartition([1, 1, 1, 1], source, "")
+                        self.assertEqual(read_tree(source), snapshot)
+                        self.assertEqual(entry_names(parent), entries)
+                        self.assertFalse((parent / "out").exists())
+
+    def test_raw_eigen_values_are_preserved_after_validation(self):
+        raw_eigen = b" 2\n\t+1.0\t\n2.5\n"
+        source = self.mutated_fixture(
+            lambda root: (root / "eigen-values.txt").write_bytes(raw_eigen),
+            name="multi",
+        )
+        dest = self.tmp / "raw-eigen-out"
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 1], source, dest))
+        self.assertEqual((dest / "eigen-values.txt").read_bytes(), raw_eigen)
+        self.assertEqual(
+            (dest / "metadata.txt").read_bytes(),
+            (FIXTURES / "multi-to-one" / "metadata.txt").read_bytes(),
+        )
+
+    def test_empty_payload_archive_copies_without_decoding(self):
+        root = self.tmp / "empty-src"
+        shutil.copytree(FIXTURES / "minimal", root)
+        replace_metadata_line(root, "neig", "0")
+        replace_metadata_line(root, "nkeep", "0")
+        replace_metadata_line(root, "nkeep_single", "0")
+        replace_metadata_line(root, "crc32[0]", "00000000")
+        (root / "eigen-values.txt").write_bytes(b"0\n")
+        (root / "00" / "0000000000.compressed").write_bytes(b"")
+        obj = CompressedEigenSystemData().load(root)
+        self.assertEqual(obj.neig, 0)
+        self.assertEqual(obj.blocks, 1)
+        dest = self.tmp / "empty-out"
+        self.assertFalse(eigen_system_repartition([1, 1, 1, 1], root, dest))
+        self.assertEqual(read_tree(dest), read_tree(root))
+        saved = CompressedEigenSystemData().load(dest)
+        self.assertEqual(saved.neig, 0)
+        self.assertEqual(saved.eigen_values, ())
+        self.assertEqual(saved.crc32, (0,))
+        self.assertEqual((dest / "00" / "0000000000.compressed").read_bytes(), b"")
+
+    def test_path_types_and_invalid_paths(self):
+        parent, source = self.isolated_copy("multi", "paths")
+        baseline_entries = entry_names(parent)
+        for label, bad_path in (
+            ("none", None),
+            ("int", 17),
+            ("list", ["path"]),
+            ("object", object()),
+        ):
+            with self.subTest(source=label), self.assertRaises(TypeError):
+                eigen_system_repartition([1, 1, 1, 1], bad_path, parent / "out")
+        for label, bad_path in (
+            ("empty-str", ""),
+            ("empty-bytes", b""),
+            ("nul-str", "bad\x00path"),
+            ("nul-bytes", b"bad\x00path"),
+        ):
+            with self.subTest(source=label), self.assertRaises(ValueError):
+                eigen_system_repartition([1, 1, 1, 1], bad_path, parent / "out")
+        for label, bad_path in (
+            ("none", None),
+            ("int", 17),
+        ):
+            with self.subTest(path_new=label), self.assertRaises(TypeError):
+                eigen_system_repartition([1, 1, 1, 1], source, bad_path)
+        for label, bad_path in (
+            ("nul-str", "bad\x00path"),
+            ("nul-bytes", b"bad\x00path"),
+        ):
+            with self.subTest(path_new=label):
+                with self.assertRaises(ValueError):
+                    eigen_system_repartition([1, 1, 1, 1], source, bad_path)
+        self.assertEqual(entry_names(parent), baseline_entries)
+
+    def test_write_and_swap_failures_clean_up(self):
+        parent, source = self.isolated_copy("multi", "failure")
+        tree_before = read_tree(source)
+        entries_before = entry_names(parent)
+        real_write = compressed_eigen._write_atomic
+        #
+        def fail_metadata(path, data):
+            if os.path.basename(path) == "metadata.txt":
+                raise OSError("injected metadata write failure")
+            return real_write(path, data)
+        #
+        for mode in ("separate", "in-place"):
+            with self.subTest(case="write-" + mode):
+                target = parent / "failed-out"
+                with (
+                    mock.patch.object(
+                        compressed_eigen,
+                        "_write_atomic",
+                        side_effect=fail_metadata,
+                    ),
+                    self.assertRaises(OSError),
+                ):
+                    if mode == "separate":
+                        eigen_system_repartition([1, 1, 1, 1], source, target)
+                    else:
+                        eigen_system_repartition([1, 1, 1, 1], source, "")
+                self.assertEqual(read_tree(source), tree_before)
+                self.assertEqual(entry_names(parent), entries_before)
+                self.assertFalse(target.exists())
+        real_rename = os.rename
+        calls = []
+        #
+        def fail_swap(src, dst):
+            calls.append((src, dst))
+            if len(calls) == 2:
+                raise OSError("injected swap failure")
+            return real_rename(src, dst)
+        #
+        with mock.patch.object(compressed_eigen.os, "rename", side_effect=fail_swap):
+            with self.assertRaises(OSError):
+                eigen_system_repartition([1, 1, 1, 1], source, "")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(read_tree(source), tree_before)
+        self.assertEqual(entry_names(parent), entries_before)
 
 if __name__ == "__main__":
     unittest.main()

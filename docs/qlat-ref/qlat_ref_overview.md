@@ -7,11 +7,13 @@ Source: `qlat-ref/qlat_ref/`
 ## Outline
 
 1. [Purpose](#purpose)
-2. [Module Layout](#module-layout)
-3. [The Array Bridge](#the-array-bridge)
-4. [qlat Compatibility Contract](#qlat-compatibility-contract)
-5. [Known Deviations from qlat](#known-deviations-from-qlat)
-6. [Self-Checks](#self-checks)
+2. [Single-node and no-MPI policy](#single-node-and-no-mpi-policy)
+3. [Module Layout](#module-layout)
+4. [Streaming QAR and field-archive IO](#streaming-qar-and-field-archive-io)
+5. [The Array Bridge](#the-array-bridge)
+6. [qlat Compatibility Contract](#qlat-compatibility-contract)
+7. [Known Deviations from qlat](#known-deviations-from-qlat)
+8. [Self-Checks](#self-checks)
 
 ---
 
@@ -25,13 +27,84 @@ target and it is **not**
 distributed over MPI: every quantity is computed on the whole lattice in one
 process, with NumPy array operations.
 
-The package depends only on `numpy`.  It never imports `qlat`, so it can be
-installed and imported without the C++/Cython build, and its own test suite is
-strictly qlat-free.  The cross-checks against a live `qlat` are the other
-package's job: they live in `qlat/tests/` and depend on `qlat_ref` as a
-check-time dependency.  (The `tests/data/make-*.py` scripts do import `qlat`:
-they are the developer-only regenerators of the committed C++ reference vectors,
-not part of the suite.)
+The package depends only on `numpy`.  Its runtime modules and committed test
+modules never import `qlat` or `qlat_utils`, so it can be installed and imported
+without the C++/Cython build, and its own test suite is strictly qlat-free.  The
+cross-checks against a live `qlat` are the other package's job: they live in
+`qlat/tests/` and depend on `qlat_ref` as a check-time dependency.  (The
+developer-only fixture generators `tests/data/make-*.py` may import `qlat`: they
+regenerate the committed C++ reference vectors and are not part of the suite,
+runtime dependencies or test dependencies.)
+
+## Single-node and no-MPI policy
+
+`qlat_ref` runs in one process.  Its runtime modules and committed test modules
+import neither `mpi4py` nor `qlat`/`qlat_utils`; the runtime needs only `numpy`.
+No runtime or test code initializes an MPI communicator, requires a rank count,
+or performs collective communication.  The developer-only fixture generators
+`tests/data/make-*.py` may import `qlat` (see [Purpose](#purpose)); they are not
+runtime or test dependencies.  pytest's xdist workers are independent
+test-runner processes, not MPI ranks.
+
+`Geometry` enforces the policy at construction: the three-argument forms require
+`size_node == [1, 1, 1, 1]` and a zero node id/coordinate and raise `ValueError`
+for multi-node metadata (see [Geometry](qlat_types.md#geometry)).
+
+The MPI-shaped APIs that remain are serial identity, copy, local-reduction or
+no-op operations:
+
+| Surface | Single-process behavior |
+|---|---|
+| `Field.glb_sum`, `Field.glb_max`, `Field.glb_min`, `Field.glb_sum_tslice`; `SelectedField.glb_sum_tslice` | Local NumPy reduction; returns a `SelectedPoints` container as in qlat. |
+| `FieldColorMatrix.glb_sum`, `FieldRealD.glb_sum` | Plain NumPy sum over sites: `FieldColorMatrix` returns `(multiplicity, NC, NC)`, `FieldRealD` returns `(multiplicity,)`. |
+| `LatData.bcast`, `LatData.glb_sum_in_place`, `LatData.glb_sum` | `bcast` returns `self` (`root` is accepted, ignored and not validated); `glb_sum_in_place` returns `self`; `glb_sum` returns a separate copy. |
+| `PointsSelection.bcast`, `PointsSelection.bcast_via_ld` | Both return `self` and ignore `root`. |
+| `PointsSelection.hash_sha256` | Local SHA-256; for local/full selections it hashes the one-element allgather-shaped value, with no exchange. |
+| `Field.refresh_expanded`, `Field.refresh_expanded_1`; `CommPlan`, `CommMarks` | Local periodic halo fill; plan marks do not trigger any exchange. |
+| `gm_hamilton_node`, `gf_hamilton_node` | Full-lattice Hamiltonian terms as Python floats; the HMC drivers call neither `glb_sum_double` nor broadcast the accept flag, and `metropolis_accept` returns `(flag, accept_prob)` directly. |
+
+Field archive IO uses node grids only as a serial file layout:
+`Field.save`/`load` with `new_size_node` or a `ShuffledFieldsReader`/
+`ShuffledFieldsWriter`, plus `open_fields`/`save_fields`/`load_fields`, split
+or reassemble whole-lattice data across virtual-node records in this one
+process, with no MPI rank or node-count restriction beyond the ordinary
+grid-validity checks.  Compressed-eigen `load`/`save` likewise read and write
+all metadata node files serially with no rank/node-id constraint, and
+`eigen_system_repartition` remaps any valid target node grid in one process.
+The "distributed" wording in source docstrings means these virtual directories,
+not MPI distribution.  The `shuffle_field` family is intentionally restricted:
+only `(1, 1, 1, 1)` is implemented; any other virtual node grid raises
+`NotImplementedError`.  `FieldSelection.ranks` and
+`PointsSelection.points_dist_type` are stored serial metadata; they do not
+assign MPI ranks or trigger communication.
+
+Exactly six public methods accept qlat's `is_sync_node` keyword:
+`PointsSelection.save`, `PointsSelection.load`, `SelectedPoints.to_bytes`,
+`SelectedPoints.from_bytes`, `SelectedPoints.save` and `SelectedPoints.load`.
+They accept and ignore the flag, always perform local file/string IO, and never
+synchronize nodes or broadcast.  `PointsSelection.save_str`/`load_str` and
+`LatData.save`/`LatData.load` are likewise local-only, unlike qlat's rank-0 or
+collective paths for those operations; `LatData.save_node`/`load_node` and
+`save_str`/`load_str` are local-only in both packages.
+
+The MPI lifecycle, rank, collective and synchronization surface of `qlat` and
+`qlat_utils` is deliberately absent rather than stubbed:
+
+| Deliberately absent | Names and notes |
+|---|---|
+| MPI lifecycle and communicators | `begin_with_mpi`, `end_with_mpi`, root `begin`/`end`/`is_initialized`, and communicator getters such as `get_mpi_comm`, `get_comm`, `get_collective_comm` |
+| Rank and node topology | `get_id_node`, `get_num_node`, `get_coor_node`, `get_size_node` |
+| Root collectives and barrier | root `glb_sum*` (e.g. `glb_sum`, `glb_sum_long`, `glb_sum_double`, `glb_sum_np`, `glb_sum_lat_data`) and `bcast_*` (e.g. `bcast_long`, `bcast_double`, `bcast_py`, `bcast_lat_data`), plus `sync_node` |
+| Selected points | `SelectedPoints.bcast` is absent (qlat has it); `Field`/`SelectedField` have no `bcast` in either package, and the `PointsSelection` bcast methods are listed above |
+| QAR/QFile layer | `QFile`, `QarFile`, qlat-utils' node-0 `*_info` wrappers (e.g. `qar_create_info`, `qar_extract_info`) and `*_sync_node` wrappers (e.g. `does_file_exist_qar_sync_node`); the serial `qlat_ref.qar` streaming reader/writer and byte parser/builder are present (see [Streaming QAR and field-archive IO](#streaming-qar-and-field-archive-io)) |
+| Filesystem sync wrappers | qlat-utils helpers such as `does_file_exist_sync_node`, `qmkdir_sync_node`, `qremove_all_sync_node` |
+| Archive check/repair and writer registry | `properly_truncate_fields`, `truncate_fields`, `check_fields`, `show_all_shuffled_fields_writer`, `ShuffledBitSet` |
+| Compressed-eigen check | `check_compressed_eigen_vectors` remains unimplemented |
+
+These omissions are intentional: the package's contract is single-process
+semantics, not full MPI parity.  Unimplemented `qlat` methods are absent rather
+than stubbed (item 5 under
+[Known Deviations from qlat](#known-deviations-from-qlat)).
 
 ## Module Layout
 
@@ -41,7 +114,7 @@ The implementation is split by topic.  The dependency order is acyclic:
 base.py          Coordinate, Geometry, NC          (no internal deps)
 mat.py           ColorMatrix, matrix helpers       (base)
 rng.py           RngState                          (no internal deps)
-compressed_eigen.py  compressed-eigen archives    (no internal deps)
+compressed_eigen.py  compressed-eigen archives    (base)
 data_type.py     DataType, get_dtype               (no internal deps)
 qar.py           QAR archive/index IO              (no internal deps)
 lat_data.py      LatData/LatDim `.lat` codec       (data_type)
@@ -70,8 +143,8 @@ tests.py         historical shim: `python3 -m qlat_ref.tests`
 | `qlat_ref.mat` | `ColorMatrix`, `get_matrix_adjoint`, `get_traceless_antihermitian_part`, `get_su3_exp`, `get_unitarized`, `get_unitarity_error`, `check_unitarity`, `get_random_su3_field` |
 | `qlat_ref.data_type` | `DataType`, `get_dtype` |
 | `qlat_ref.lat_data` | `LatData`, `LatDim`, `lat_dim_number`, `load_lat_data`, `save_lat_data` |
-| `qlat_ref.qar` | `QAR_FORMAT_LINE`, `QAR_INDEX_FORMAT_LINE`, `QarFormatError`, `QarSegment`, `QarIndexEntry`, `parse_qar_bytes`, `build_qar`, `parse_qar_index`, `build_qar_index`, `read_qar`, `write_qar`, `read_qar_index`, `write_qar_index` |
-| `qlat_ref.compressed_eigen` | `CompressedEigenSystemData` |
+| `qlat_ref.qar` | `QAR_FORMAT_LINE`, `QAR_INDEX_FORMAT_LINE`, `QAR_MULTI_VOL_MAX_SIZE_DEFAULT`, `QarFormatError`, `QarSegment`, `QarSegmentInfo`, `QarIndexEntry`, `QarPayloadFile`, `QarReader`, `QarWriter`, `parse_qar_bytes`, `build_qar`, `parse_qar_index`, `build_qar_index`, `read_qar`, `write_qar`, `read_qar_index`, `write_qar_index`, `get_qar_multi_vol_max_size`, `set_qar_multi_vol_max_size` |
+| `qlat_ref.compressed_eigen` | `CompressedEigenSystemData`, `eigen_system_repartition` |
 | `qlat_ref.field` | `FieldColorMatrix`, `FieldRealD`, `GaugeField`, `GaugeTransform`, `GaugeMomentum`, `get_array_from_field`, `get_field_from_array`, `apply_gauge_transform`, `apply_gauge_transform_to_momentum`, `get_staple_sum`, `get_local_gauge_gradient`, `get_unit_gauge_field`, `get_random_gauge_field`, `get_random_gauge_transform`, `gm_apply_gauge_transformation` |
 | `qlat_ref.field_io` | `Field`, `SelectedField`, `SelectedPoints`, `FieldSelection`, `PointsSelection`, `ShuffledFieldsReader`, `ShuffledFieldsWriter`, `open_fields`, `save_fields`, `load_fields`, `fields_build_index`, `fields_has_duplicates`, `list_fields`, `get_psel_single`, `get_psel_tslice`, `is_matching_fsel`, `lat_data_from_points_selection`, `points_selection_from_lat_data`, `load_points_selection`, `save_points_selection`, and the CPS/Grid propagator helpers |
 | `qlat_ref.field_utils` | `CommMarks`, `CommPlan`, `FastFourierTransform`, `field_char_shift`, `field_shift`, `shuffle_field`, `shuffle_field_back`, `shuffle_field_char`, `shuffle_field_char_back`, `mk_fft`, `mk_left_expanded_field`, `mk_phase_field`, `make_field_expand_comm_plan`, `set_marks_field_all` |
@@ -93,6 +166,117 @@ work.  `qlat_ref.gauge` remains the gauge-only facade and keeps the historical
 one-argument accessor calls, so both
 `import qlat_ref as qr; qr.GaugeField(...)` and
 `from qlat_ref import gauge as g; g.GaugeField(...)` work.
+
+## Streaming QAR and field-archive IO
+
+The on-disk QAR and shuffled-field-archive formats are unchanged and remain
+qlat-compatible.  `qlat_ref` processes them serially in one process, using the
+same QAR layer for standalone QAR files and for a field archive's
+`index.qar`.  Every volume is contiguous on disk (`<path>`, `<path>.v1`, ...);
+node grids in a field archive are virtual file layouts, not MPI ranks.
+
+### QAR reader and writer
+
+`qlat_ref.qar` (re-exported at the top level) provides a streaming core:
+
+| API | Behavior |
+|---|---|
+| `QAR_MULTI_VOL_MAX_SIZE_DEFAULT` | 500,000,000,000-byte default rotation threshold. |
+| `get_qar_multi_vol_max_size()`, `set_qar_multi_vol_max_size(size=None)` | Read/set the process-wide threshold; `None` restores the default.  See [rotation and configuration](#multi-volume-rotation-and-configuration). |
+| `QarSegmentInfo` | Frozen segment metadata: volume, archive-order entry index, name, absolute per-volume offsets, and name/info/data lengths; `to_index_entry()` converts it to a `QarIndexEntry`. |
+| `QarReader(path, *, use_index=True)`, `read_qar(path, use_index=True)` | Streaming reader; `read_qar` returns a `QarReader`. |
+| `QarPayloadFile(path, offset, length)` | Bounded, seekable raw binary view of one payload, with seeks restricted to `[0, data_len)`; it owns its file handle. |
+| `QarWriter(path, *, max_volume_size=None, with_index=True)`, `write_qar(path, segments, *, with_index=True, max_volume_size=None)` | Streaming multi-volume writer; `write_qar` wraps an iterable of `QarSegment`. |
+| `QarSegment`, `QarFormatError`, `QarIndexEntry`, `parse_qar_bytes`, `build_qar`, `parse_qar_index`, `build_qar_index`, `read_qar_index`, `write_qar_index` | Existing byte-level and parsed segment/index helpers, retained. |
+
+`QarReader` and `QarWriter` are context managers.  Opening a reader scans only
+segment headers (names, lengths and offsets); it seeks over info and payloads
+and validates a companion `.idx` incrementally when `use_index` is true.  The
+reader is sequence-like (`len`, indexing, iteration and `iter_segments` yield
+`QarSegmentInfo` metadata in archive order), with `has`, `info` and `infos`
+lookup.  Duplicate names are allowed: `info` and the read methods select the
+first archive-order match, while `infos` returns all matches.  Segment selectors
+accept a `QarSegmentInfo` from the same archive, a name, or an archive-order
+integer.  Info and payload bytes are read only through explicit methods:
+`read_info`, `read_payload` (with an optional `max_bytes` guard), `open_payload`
+(a `QarPayloadFile`), `iter_payload_chunks` (1 MiB chunks by default),
+`copy_payload_to`, and `read_segment`.  `read_qar` returns this reader; reading a
+whole archive into segment lists is no longer implicit.
+
+`QarWriter` writes each segment immediately with `write_segment` (`QarSegment`
+or name/info/payload), `write_segment_from_file` (a binary file object;
+`data_len` defaults to the remaining seekable size) or
+`write_segment_from_chunks` (a chunk iterable with mandatory `data_len`).  Only
+per-segment metadata is retained for the index.  `flush()` writes the companion
+`.idx` when `with_index` is true; `close()` flushes and closes.  The writer owns
+the archive set at `path`: opening removes existing `.vN` companions and the
+`.idx`, and recreates the base immediately with the format line.  `write_qar`
+iterates its segment iterable once, so generators are accepted.  A failed write
+makes the writer unusable; `close()` then removes any companion index and
+leaves the partially written archive for inspection or deletion.
+
+### Multi-volume rotation and configuration
+
+Before each segment, `QarWriter` compares the current volume's size (the format
+line, headers and payloads already written) plus the next payload length with
+the threshold.  If the current volume already holds a segment and the sum
+exceeds the threshold, it opens the next contiguous `.vN` volume before writing.
+Headers of the incoming segment are not part of the comparison; a segment is
+never split, so one oversized segment may take its volume above the limit.  The
+first segment always stays on the non-empty base file, even when it is oversized:
+`qlat_ref` deliberately does not emit `qlat_utils`'s header-only-base plus
+`.v1` shape.  The reader accepts both shapes.  With `with_index=False` no `.idx`
+is left behind.
+
+The rotation threshold is process-wide and is snapshotted by a writer when
+`max_volume_size` is omitted.  `set_qar_multi_vol_max_size` accepts positive
+integers only: it rejects booleans and non-integers with `TypeError` and zero or
+negative values with `ValueError`.  `set_qar_multi_vol_max_size(None)` restores
+the fixed 500 GB default.  `qlat_ref` never reads the
+`q_qar_multi_vol_max_size` environment variable.  This is deliberate:
+`qlat_utils` reads that variable for its default and accepts zero or negative
+thresholds as "no splitting", so its `None` reset is environment-aware.
+
+The reader requires the volume set to be contiguous: a missing companion is a
+`QarFormatError`, as are malformed headers, trailing bytes and a malformed or
+stale `.idx`.  With `use_index=True` and `<path>.idx` present, every index entry
+is checked against the scanned metadata (offset, name and lengths); duplicate
+entries and duplicate references to one segment are rejected.  Index order and
+coverage are not required: an index may start at a later volume, and segments
+not covered by it remain listed.  `use_index=False` ignores only the companion
+index, not the archive-body checks.  `write_qar` and `QarWriter` auto-split by
+`max_volume_size` (defaulting to the process-wide threshold), and the generated
+index has one entry per segment with per-volume offsets.
+
+### Field-archive streaming
+
+`ShuffledFieldsWriter` and `ShuffledFieldsReader` use the same directory and
+record format (see [field archive](../qlat/formats/field-archive.md)).  A fresh
+writer creates `geon-info.txt`, the numbered node directories and empty node
+files immediately; records are appended directly to the per-node streams as
+they are saved, with only offsets and sizes retained for the index.  The node
+files remain plain, append-only qlat-compatible streams and are never split.
+`flush()` and `close()` rebuild `index.qar` (and its `.idx`) through `QarWriter`,
+so the field index can itself span QAR volumes.
+
+Opening a reader scans node record headers only, seeking over payloads; it reads
+`index.qar` through `QarReader(..., use_index=False)`, using the index for
+archive order when available and falling back to scan order when the index is
+absent or unreadable.  `has_duplicates()` is metadata-only.  Loading a field
+reads and CRC-checks only that field's per-node records; other fields' payloads
+are never read.  CRC failure therefore appears when the affected field is
+loaded, not when the archive is opened, and it leaves the other fields usable.
+`entry()` is the explicit per-field compatibility helper that materializes the
+raw record dictionaries for one named field.
+
+Appending scans the node headers, truncates every node stream to their common
+complete-record prefix (the record must be complete and agree in name, sparsity,
+lattice size and node grid across all nodes), drops the tail from all node files,
+and writes the new records; it does not read existing payloads.  A
+`fields_build_index` call is index-only: it rebuilds `index.qar`/`index.qar.idx`
+from header scans and leaves the node streams byte-for-byte unchanged, even when
+a payload CRC is bad, and preserves duplicate-name records.  See
+[Field-archive streaming](../qlat/formats/field-archive.md#streaming-io-in-qlat-ref).
 
 ## The Array Bridge
 
@@ -209,8 +393,9 @@ Python API behavioural deviations are registered in `DEVIATIONS` in
 a return-type difference that are not entries in that dictionary.  Item 2 and
 items 10–14 describe file-format policies: they are also not entries in
 `DEVIATIONS`, which covers the shared Python API, but are pinned by
-qlat-ref's frozen-format tests (`qlat-ref/tests/test_field_io_format.py`,
-`test_lat_data.py`, `test_qar_format.py` and
+qlat-ref's format and streaming tests
+(`qlat-ref/tests/test_field_io_format.py`, `test_field_archive_streaming.py`,
+`test_lat_data.py`, `test_qar_format.py`, `test_qar_streaming.py` and
 `test_compressed_eigen_format.py`) and, on the `qlat` side, by the format
 pages linked below.  There is **no** Coulomb direction-set deviation: both
 packages fix the spatial directions `(0, 1, 2)`.
@@ -236,9 +421,13 @@ packages fix the spatial directions `(0, 1, 2)`.
    `qlat/tests/test_ref_parity.py::TestEmptyGeometryParity` pins the agreement
    against a live qlat.
 4. **No MPI.**  `qlat_ref` is single-process: `_node` quantities are global,
-   `glb_sum` is an identity in the sense that the local sum is the global sum,
-   and there is no broadcast.  The types are thin NumPy wrappers, so there is
-   no Cython object identity either.
+   `glb_sum` is an identity in the sense that the local sum is the global sum.
+   The three-argument `Geometry` forms reject multi-node metadata with
+   `ValueError` (see [Geometry](qlat_types.md#geometry)).  There is no MPI
+   communication or root/lifecycle broadcast helper; some identity `bcast`
+   methods exist, while `SelectedPoints.bcast` is absent (see
+   [Single-node and no-MPI policy](#single-node-and-no-mpi-policy)).  The types
+   are thin NumPy wrappers, so there is no Cython object identity either.
 5. **Unimplemented `qlat` methods are absent, not stubbed.**  The reference
    implements a subset and does not pretend otherwise.
 6. **Logging is silent by default.**  `qlat` prints one progress line per HMC
@@ -296,18 +485,21 @@ packages fix the spatial directions `(0, 1, 2)`.
     `qlat`'s strict `read_crc32` now matches `qlat_ref`, so this is a shared
     rule.  See the [NERSC](../qlat/formats/gauge-nersc.md) and
     [CPS](../qlat/formats/gauge-cps-transform.md) format pages.
-11. **Field archives use the same strict tail checks; qlat has truncation
-    helpers.**  A truncated payload tail remains listed; loading the affected
+11. **Field archives apply strict tail checks on open/read; append handling
+    differs.**  A truncated payload tail remains listed; loading the affected
     record raises `ValueError` (`truncated archive data` in `qlat_ref`) and a
     fresh qlat_ref target stays uninitialized.  Appending repairs the archive
     by discarding the incomplete tail.  A record header or partial tag cut off
-    at EOF is tolerated by listing and removed by append.  A garbage tail is
-    rejected by both on open/append with their own `ValueError` messages
-    (qlat's cites the failed `offset_start + pos == offset_end` agreement;
-    `qlat_ref` reports a malformed archive tag).  If a node's only record is
-    truncated in its header, `qlat_ref`'s listing raises `ValueError` ("has no
-    record on node") and qlat's per-node listing agreement rejects the same
-    archive.  Only qlat exposes `truncate_fields` and
+    at EOF is tolerated by listing and removed by append.  qlat rejects a
+    garbage tail on both open and append with `ValueError` (its failed
+    `offset_start + pos == offset_end` agreement), while `qlat_ref`'s strict
+    reader rejects it on open/list (`ValueError`, malformed archive tag).
+    Opening `qlat_ref` for append instead tolerantly treats the junk as tail,
+    truncates every node stream to the common complete-record prefix, and
+    retains the complete records while dropping the garbage.  If a node's only
+    record is truncated in its header, `qlat_ref`'s listing raises `ValueError`
+    ("has no record on node") and qlat's per-node listing agreement rejects the
+    same archive.  Only qlat exposes `truncate_fields` and
     `properly_truncate_fields`.  An **empty-sparse selection record** (no
     selected sites anywhere) is a shared edge case: both reject `Field.load`
     because no stored block size gives a multiplicity (qlat:
@@ -327,21 +519,41 @@ packages fix the spatial directions `(0, 1, 2)`.
     (its empty branch checks only the selected-site count) but rejected by
     `qlat_ref` with `SelectedField.load: receiver selection total_site
     mismatch`; matching-geometry and nonempty-receiver cases agree, and no data
-    are loaded.  See the
-    [field archive](../qlat/formats/field-archive.md) and
+    are loaded.  The reference reader scans record headers at open and verifies
+    a record's CRC only when that field is loaded; appending trims to the common
+    complete prefix without payload reads, and `fields_build_index` is index-only
+    (node streams stay unchanged, duplicate names are preserved).  See the
+    [field archive](../qlat/formats/field-archive.md#streaming-io-in-qlat-ref) and
     [selected-field](../qlat/formats/selected-field.md) format pages.
-12. **QAR reading is strict in `qlat_ref` and tolerant in `qlat_utils`.**
-    `qlat_utils` warns and skips trailing garbage (and provides
-    `properly_truncate_qar_file`), stops volume discovery at the first gap,
-    and falls back to a scan when the companion index is stale.  `qlat_ref`
-    raises `QarFormatError` for trailing garbage, a malformed header or
-    index, and a missing companion volume; it requires contiguous volumes and
-    does not trust a stale index.  `read_qar(..., use_index=False)` skips only
-    the index check, not the archive-body checks.  `write_qar` writes a single
-    volume and has no `qfopen` parent/nested archives or
-    `q_qar_multi_vol_max_size` auto-splitting.  See the
+12. **QAR IO is strict and streaming in `qlat_ref`; `qlat_utils` is tolerant
+    and environment-configured.**  `qlat_utils` warns and skips trailing
+    garbage (and provides `properly_truncate_qar_file`), stops volume discovery
+    at the first gap, falls back to a scan when the companion index is stale,
+    takes its default rotation threshold from `q_qar_multi_vol_max_size`,
+    accepts zero or negative thresholds as no splitting, and can emit a
+    header-only base plus `.v1` for an oversized first segment.  `qlat_ref`
+    raises `QarFormatError` for trailing garbage, a malformed header or index
+    (when `use_index` is true), and a missing companion volume; it requires
+    contiguous volumes and validates every present companion-index entry
+    against the scanned metadata.  Index order and coverage are not constrained:
+    uncovered records remain listed and an index starting at volume 1 is
+    accepted, while duplicate entries and duplicate segment references are
+    rejected.  `read_qar(..., use_index=False)` skips only the index check, not
+    the archive-body checks.  `read_qar` returns a streaming `QarReader` whose
+    open scans headers only and whose payload methods read explicitly;
+    `write_qar` and `QarWriter` stream segments and auto-split by
+    `max_volume_size` (defaulting to the process-wide threshold), removing stale
+    `.vN` volume sets and `.idx` on open.  An oversized first segment stays on
+    the non-empty base, and the reader accepts both that shape and
+    `qlat_utils`'s header-only-base shape.  The reference threshold accepts
+    positive integers only, does not read `q_qar_multi_vol_max_size`, and
+    `set_qar_multi_vol_max_size(None)` restores its fixed 500 GB default;
+    `qlat_utils`'s reset uses its environment-aware default.  `qlat_ref` still
+    has no `qfopen` parent/nested archive resolution.  See
+    [Multi-volume rotation and configuration](#multi-volume-rotation-and-configuration)
+    and the
     [QAR format page](../qlat-utils/formats/qar.md#reader-tolerance-and-qlat-ref-strictness).
-13. **Compressed-eigen metadata is stricter in `qlat_ref`.**  Both readers now
+13. **Compressed-eigen IO is stricter in `qlat_ref`.**  Both readers now
     require `s[0..4]`, `b[0..4]`, `nb[0..4]`, `neig`, `nkeep`,
     `nkeep_single`, `blocks` and `FP16_COEF_EXP_SHARE_FLOATS`, and report a
     missing required key explicitly (`qlat` prefixes the message with
@@ -361,12 +573,28 @@ packages fix the spatial directions `(0, 1, 2)`.
     token as malformed.  The CRC zero-fill paths are unreachable for an
     accepted archive in both.  Neither loader validates the FP16 coefficient
     divisibility/group-size relation; that assertion runs only when decoding
-    eigenvectors.  `qlat_ref` is also serial and accepts any archive node
-    grid, exposes read-only metadata and eigenvalue accessors that qlat's
-    handle does not, and omits `eigen_system_repartition`,
-    `check_compressed_eigen_vectors` and FP16 encoding; its module docstring
-    lists these API differences.  See the
-    [compressed-eigen format page](../qlat/formats/compressed-eigen.md).
+    eigenvectors.  `qlat_ref` implements `eigen_system_repartition` as a serial
+    raw-block rearrangement (no basis/coefficient decode or re-encode); for
+    valid calls its bool return values match qlat (`False` after writing or
+    when a separate destination exists, `True` for a same-grid in-place no-op
+    or a `.tmp` source path).  The reference is stricter and transactional: it
+    validates the full source archive (metadata, eigen-values, node files,
+    sizes and CRCs) and the target geometry before writing, raises
+    `FileNotFoundError`/`ValueError` cleanly, stages output in unique sibling
+    temporary directories, and leaves the source intact on failure.  qlat
+    instead returns `True` for a directory without `metadata.txt`, copies
+    malformed eigen-values without validating them, uses fixed-name
+    `-repartition-new.tmp`/`-repartition-old.tmp` directories, and can leave
+    partial output; its helper fails collectively when the target node count is
+    smaller than the MPI rank count, and invalid target grids can hit a C++
+    assertion (surfaced as `ValueError`) or `SIGFPE`.  The reference is also
+    serial and has no MPI rank/node-count constraint; it accepts any archive
+    node grid, exposes read-only metadata and eigenvalue accessors that qlat's
+    handle does not, and still omits `check_compressed_eigen_vectors` and FP16
+    encoding; its module docstring lists these API differences.  See the
+    [compressed-eigen format page](../qlat/formats/compressed-eigen.md) for the
+    repartition API, target-grid constraints, layout algorithm and return
+    values.
 14. **Legacy `PointsSelection` `.txt` is strict in both; qlat logs, qlat_ref
     is silent.**  `qlat_ref` validates the count and the first `n` rows with
     complete base-10 integer tokens, rejects malformed, short or non-integer
@@ -388,8 +616,8 @@ The reasoning, the reproductions and the upstream status of every underlying
 
 ## Self-Checks
 
-The suite is **543 qlat-free tests in 20 test modules**, all run by default
-(**0 skipped, 0 xfailed; 639 subtests**), and needs only `numpy`.  The 18
+The suite is **600 qlat-free tests in 22 test modules**, all run by default
+(**0 skipped, 0 xfailed; 783 subtests**), and needs only `numpy`.  The 18
 former slow multi-trajectory tests now run with reduced trajectory counts, and
 `TestPackaging` resolves `meson.build` relative to the source tree and fails
 hard if it is missing (no skip fallback).  It runs under **pytest +
@@ -432,10 +660,12 @@ python3 -m pytest tests/test_cgfhmc_slow.py -v
 `tests/test_rng.py::TestValidationSurvivesOptimization` re-runs the RNG
 validation under `-O` to prove the checks survive.
 
-In the current environment the default xdist run reports **543 passed,
-639 subtests** in 41.97 s, and the serial `-n 0` run reports **543 passed,
-639 subtests** in 99.07 s; serial mode
-(`python3 -m pytest -n 0` or `unittest discover`) remains supported.
+In the current environment the default xdist run reports **600 passed** in
+41.77 s, and a serial `pytest -n 0` run reports **600 passed** in 97.90 s;
+serial mode (`python3 -m pytest -n 0` or `unittest discover`) remains
+supported.  The Nix install check reports **600 passed, 783 subtests** in
+38.92 s; the direct runtime environment lacks `pytest-subtests`, so direct
+runs have no subtest counts.
 
 Cross-checking against a live `qlat` now happens in `qlat`'s own suite —
 `qlat/tests/test_ref_parity.py` and `qlat/tests/test_ref_interface_parity.py`,

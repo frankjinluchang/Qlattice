@@ -15,8 +15,8 @@ attribute of `nixpkgs/q-pkgs.nix` and part of the `qlat-jhub-env` /
 `./scripts/qlat-ref.sh`.
 
 Its tests are a standard-library `unittest` suite in `qlat-ref/tests/` (not
-log-comparison examples): **543 qlat-free tests in 20 test modules**, needing
-only `numpy`.  All 543 run by default (**0 skipped, 0 xfailed; 639 subtests**);
+log-comparison examples): **600 qlat-free tests in 22 test modules**, needing
+only `numpy`.  All 600 run by default (**0 skipped, 0 xfailed; 783 subtests**);
 the 18 former slow multi-trajectory tests run with reduced trajectory counts,
 and the packaging tests fail hard if `meson.build` is missing rather than
 skipping.  They run fastest under pytest + pytest-xdist, which ship in the Nix
@@ -33,9 +33,9 @@ requirement stays `numpy` alone::
 setting the other packages use — so a module's tests share one interpreter and
 the failures stay grouped by file.
 
-The documented default xdist run takes **41.97 s** and serial mode
-(`pytest -n 0` or `unittest discover`) takes **99.07 s**; both remain
-supported.
+The documented default xdist run takes **41.77 s** and serial mode
+(`pytest -n 0`) takes **97.90 s**; `unittest discover` remains supported as
+well.
 
 The cross-checks against a live `qlat` no longer live here: they are in
 `qlat/tests/test_ref_parity.py` (numerical parity) and
@@ -54,7 +54,10 @@ or, from the repository root::
     python3 -m unittest discover -s qlat-ref/tests -t qlat-ref -v
 
 The nix derivation runs the same suite as an install check with
-`pytestCheckHook` + pytest-xdist, so a failing test fails the nix build.
+`pytestCheckHook` + pytest-xdist, so a failing test fails the nix build.  The
+current install check reports **600 passed, 783 subtests** in **38.92 s**; the
+direct runtime environment lacks `pytest-subtests`, so direct runs have no
+subtest counts.
 
 .. toctree::
    :maxdepth: 1

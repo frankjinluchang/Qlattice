@@ -18,6 +18,7 @@ Public API::\n
     obj.metadata                             # read-only mapping
     obj.eigen_values                         # read-only tuple of floats
     obj.node_site, obj.block_site, obj.ls, obj.node_block, ...\n
+    eigen_system_repartition(new_size_node, path, path_new="") -> bool\n
 ``path`` may be ``str``, ``bytes`` or ``os.PathLike``; any other type raises
 ``TypeError``, and an empty path or a path containing a NUL byte raises
 ``ValueError``.  Read-only metadata attributes are ``node_site``,
@@ -47,9 +48,17 @@ Deviations from qlat (which has MPI and an opaque handle):\n
   as in qlat.  There is no collective all-rank reduction, so the per-rank
   failures qlat raises as collective ``ValueError``s are simply serial
   ``ValueError``s here.
-* ``eigen_system_repartition``, ``check_compressed_eigen_vectors`` and FP16
-  coefficient encoding are not implemented.  The format's FP16 size formulas
-  are still used when computing node-file sizes.\n
+* ``eigen_system_repartition`` is implemented as a serial raw-block
+  rearrangement; ``check_compressed_eigen_vectors`` and FP16 coefficient
+  encoding are not implemented.  The format's FP16 size formulas are still
+  used when computing node-file sizes and rearranging blocks.\n
+* The repartition helper validates the full source archive and target grid
+  before writing, stages output in a unique sibling directory, and leaves no
+  partial destination or fixed-name temporary directory.  qlat's wrapper
+  instead writes directly, can leave partial output, has an MPI
+  rank/node-count failure, and crashes on some invalid target grids; those
+  are not mirrored.  For valid calls, the success, no-op, ``.tmp`` and
+  existing-destination return values match qlat.\n
 Documentation: ``docs/qlat/formats/compressed-eigen.md`` (format) and
 ``docs/qlat/qlat_fields_io.md`` (the qlat class API this mirrors).
 """
@@ -57,16 +66,22 @@ Documentation: ``docs/qlat/formats/compressed-eigen.md`` (format) and
 from __future__ import annotations
 
 import math
+import numbers
 import os
 import re
+import shutil
+import tempfile
 import types
 import zlib
 from dataclasses import dataclass
 
-__all__ = ["CompressedEigenSystemData"]
+from .base import Coordinate
+
+__all__ = ["CompressedEigenSystemData", "eigen_system_repartition"]
 
 _METADATA_PREFIX = "malformed compressed-eigen metadata: "
 _EIGEN_PREFIX = "malformed compressed-eigen eigen-values: "
+_REPARTITION_PREFIX = "eigen_system_repartition: "
 
 _INT_TOKEN = re.compile(r"^[+-]?[0-9]+$")
 _CRC_TOKEN = re.compile(r"^[0-9A-Fa-f]{8}$")
@@ -122,25 +137,41 @@ class _Metadata:
 
     @property
     def end_offset(self):
-        block_vol_eo = _volume(self.block_site) // 2
-        basis_c_size = block_vol_eo * self.ls * 12
-        basis_size_single = basis_c_size * 8
-        basis_size_fp16 = _fp16_size(2 * basis_c_size, 24)
-        coef_size_single = self.nkeep_single * 8
-        coef_size_fp16 = _fp16_size(
-            2 * self.nkeep_fp16, self.fp16_coef_exp_share_floats
-        )
-        bases_size_single = self.nkeep_single * basis_size_single
-        bases_size_fp16 = self.nkeep_fp16 * basis_size_fp16
-        return (
-            bases_size_single
-            + bases_size_fp16
-            + self.neig * (coef_size_single + coef_size_fp16)
-        )
+        return _block_layout(self).end_offset
 
     @property
     def node_file_size(self):
         return self.blocks * self.end_offset
+
+@dataclass(frozen=True)
+class _BlockLayout:
+    basis_size_single: int
+    basis_size_fp16: int
+    coef_size: int
+    bases_size_single: int
+    bases_size_fp16: int
+    end_offset: int
+
+def _block_layout(meta):
+    """Return the per-block compressed chunk sizes for ``meta``."""
+    block_vol_eo = _volume(meta.block_site) // 2
+    basis_c_size = block_vol_eo * meta.ls * 12
+    basis_size_single = basis_c_size * 8
+    basis_size_fp16 = _fp16_size(2 * basis_c_size, 24)
+    coef_size_single = meta.nkeep_single * 8
+    coef_size_fp16 = _fp16_size(2 * meta.nkeep_fp16, meta.fp16_coef_exp_share_floats)
+    coef_size = coef_size_single + coef_size_fp16
+    bases_size_single = meta.nkeep_single * basis_size_single
+    bases_size_fp16 = meta.nkeep_fp16 * basis_size_fp16
+    end_offset = bases_size_single + bases_size_fp16 + meta.neig * coef_size
+    return _BlockLayout(
+        basis_size_single=basis_size_single,
+        basis_size_fp16=basis_size_fp16,
+        coef_size=coef_size,
+        bases_size_single=bases_size_single,
+        bases_size_fp16=bases_size_fp16,
+        end_offset=end_offset,
+    )
 
 def _parse_int_token(token, what):
     token = token.strip()
@@ -396,7 +427,7 @@ def _write_atomic(path, data):
         fp.write(data)
     os.replace(tmp_path, path)
 
-def _validate_path(path):
+def _validate_path(path, context="CompressedEigenSystemData"):
     if isinstance(path, (str, bytes)):
         raw = path
     elif isinstance(path, os.PathLike):
@@ -404,28 +435,22 @@ def _validate_path(path):
             raw = os.fspath(path)
         except TypeError:
             raise TypeError(
-                "CompressedEigenSystemData: path must be str, bytes or os.PathLike"
+                f"{context}: path must be str, bytes or os.PathLike"
             ) from None
         if not isinstance(raw, (str, bytes)):
-            raise TypeError(
-                "CompressedEigenSystemData: path must be str, bytes or os.PathLike"
-            )
+            raise TypeError(f"{context}: path must be str, bytes or os.PathLike")
     else:
-        raise TypeError(
-            "CompressedEigenSystemData: path must be str, bytes or os.PathLike"
-        )
+        raise TypeError(f"{context}: path must be str, bytes or os.PathLike")
     if isinstance(raw, bytes):
         if raw == b"":
-            raise ValueError("CompressedEigenSystemData: path must not be empty")
+            raise ValueError(f"{context}: path must not be empty")
         if b"\x00" in raw:
-            raise ValueError(
-                "CompressedEigenSystemData: path must not contain a NUL byte"
-            )
+            raise ValueError(f"{context}: path must not contain a NUL byte")
         return os.fsdecode(raw)
     if raw == "":
-        raise ValueError("CompressedEigenSystemData: path must not be empty")
+        raise ValueError(f"{context}: path must not be empty")
     if "\x00" in raw:
-        raise ValueError("CompressedEigenSystemData: path must not contain a NUL byte")
+        raise ValueError(f"{context}: path must not contain a NUL byte")
     return raw
 
 class CompressedEigenSystemData:
@@ -618,3 +643,303 @@ class CompressedEigenSystemData:
             _write_atomic(node_path, payload)
         _write_atomic(os.path.join(root, "metadata.txt"), metadata_bytes)
         _write_atomic(os.path.join(root, "eigen-values.txt"), eigen_bytes)
+
+def _trim_trailing_slashes(path):
+    trimmed = path.rstrip("/")
+    return trimmed or "/"
+
+def _validate_repartition_target(new_size_node):
+    """Validate and return a four-positive-int target node grid."""
+    if new_size_node is None:
+        raise ValueError(
+            _REPARTITION_PREFIX
+            + "new_size_node must be a Coordinate or a four-element int sequence, got None"
+        )
+    if isinstance(new_size_node, Coordinate):
+        components = new_size_node.to_tuple()
+    elif isinstance(new_size_node, (list, tuple)):
+        if len(new_size_node) != 4:
+            raise ValueError(
+                _REPARTITION_PREFIX
+                + "new_size_node must have four components, got %d" % len(new_size_node)
+            )
+        components = tuple(new_size_node)
+    else:
+        raise ValueError(
+            _REPARTITION_PREFIX
+            + f"new_size_node must be a Coordinate or a four-element int sequence, got {type(new_size_node).__name__}"
+        )
+    values = []
+    for index, value in enumerate(components):
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            raise ValueError(
+                _REPARTITION_PREFIX
+                + "new_size_node[%d] must be an integer, got %r" % (index, value)
+            )
+        if value <= 0:
+            raise ValueError(
+                _REPARTITION_PREFIX
+                + "new_size_node[%d] must be positive, got %d" % (index, int(value))
+            )
+        values.append(int(value))
+    return tuple(values)
+
+def _coordinate_from_index(index, size):
+    """Return the x-fastest coordinate of ``index`` in the box ``size``."""
+    coord = []
+    for extent in size:
+        coord.append(index % extent)
+        index //= extent
+    return tuple(coord)
+
+def _repartition_geometry(meta, new_size_node):
+    """Return the new node site/block geometry for a target node grid."""
+    new_node_site = []
+    new_node_block = []
+    for axis in range(4):
+        total = meta.total_site[axis]
+        target = new_size_node[axis]
+        if total % target != 0:
+            raise ValueError(
+                _REPARTITION_PREFIX
+                + "total_site[%d] = %d is not divisible by new_size_node[%d] = %d"
+                % (axis, total, axis, target)
+            )
+        node_site = total // target
+        if node_site <= 0:
+            raise ValueError(
+                _REPARTITION_PREFIX
+                + "derived node_site[%d] must be positive, got %d" % (axis, node_site)
+            )
+        block = meta.block_site[axis]
+        if node_site % block != 0:
+            raise ValueError(
+                _REPARTITION_PREFIX
+                + "derived node_site[%d] = %d must be divisible by block_site[%d] = %d"
+                % (axis, node_site, axis, block)
+            )
+        new_node_site.append(node_site)
+        new_node_block.append(node_site // block)
+    new_node_block_tuple = tuple(new_node_block)
+    return tuple(new_node_site), new_node_block_tuple, _volume(new_node_block_tuple)
+
+def _extract_block_chunks(payload, meta, block_index):
+    """Extract one block's ``(single bases, FP16 bases, coefficients)`` bytes."""
+    layout = _block_layout(meta)
+    node_blocks = meta.blocks
+    bases_offset_fp16 = node_blocks * layout.bases_size_single
+    coefs_offset = node_blocks * (layout.bases_size_single + layout.bases_size_fp16)
+    single_start = block_index * layout.bases_size_single
+    single_bases = payload[single_start : single_start + layout.bases_size_single]
+    fp16_start = bases_offset_fp16 + block_index * layout.bases_size_fp16
+    fp16_bases = payload[fp16_start : fp16_start + layout.bases_size_fp16]
+    coefs = []
+    for eig_index in range(meta.neig):
+        start = (
+            coefs_offset
+            + eig_index * node_blocks * layout.coef_size
+            + block_index * layout.coef_size
+        )
+        coefs.append(payload[start : start + layout.coef_size])
+    return single_bases, fp16_bases, tuple(coefs)
+
+def _assemble_node_payload(chunks, neig):
+    """Assemble one new-node payload from block chunks in x-fastest order."""
+    single_bases = b"".join(chunk[0] for chunk in chunks)
+    fp16_bases = b"".join(chunk[1] for chunk in chunks)
+    coefs = b"".join(
+        chunk[2][eig_index] for eig_index in range(neig) for chunk in chunks
+    )
+    return single_bases + fp16_bases + coefs
+
+def _repartition_node_payloads(
+    meta, payloads, new_size_node, new_node_block, new_blocks
+):
+    """Return the new node payloads and CRCs from the source archive."""
+    source_grid = tuple(
+        meta.total_site[axis] // meta.node_site[axis] for axis in range(4)
+    )
+    global_chunks = {}
+    for node_index in range(meta.total_node):
+        node_coord = _coordinate_from_index(node_index, source_grid)
+        for local_index in range(meta.blocks):
+            local_coord = _coordinate_from_index(local_index, meta.node_block)
+            global_coord = tuple(
+                node_coord[axis] * meta.node_block[axis] + local_coord[axis]
+                for axis in range(4)
+            )
+            global_chunks[global_coord] = _extract_block_chunks(
+                payloads[node_index], meta, local_index
+            )
+    expected_blocks = _volume(meta.total_block)
+    if len(global_chunks) != expected_blocks:
+        raise ValueError(
+            _REPARTITION_PREFIX
+            + "source archive block count does not match its metadata"
+        )
+    layout = _block_layout(meta)
+    expected_size = new_blocks * layout.end_offset
+    new_payloads = []
+    new_crcs = []
+    for node_index in range(_volume(new_size_node)):
+        node_coord = _coordinate_from_index(node_index, new_size_node)
+        chunks = []
+        for local_index in range(new_blocks):
+            local_coord = _coordinate_from_index(local_index, new_node_block)
+            global_coord = tuple(
+                node_coord[axis] * new_node_block[axis] + local_coord[axis]
+                for axis in range(4)
+            )
+            if global_coord not in global_chunks:
+                raise ValueError(
+                    _REPARTITION_PREFIX
+                    + "target block coordinate is missing from the source archive"
+                )
+            chunks.append(global_chunks[global_coord])
+        payload = _assemble_node_payload(chunks, meta.neig)
+        if len(payload) != expected_size:
+            raise ValueError(
+                _REPARTITION_PREFIX
+                + "reassembled node payload size %d != expected %d"
+                % (len(payload), expected_size)
+            )
+        new_payloads.append(payload)
+        new_crcs.append(zlib.crc32(payload) & 0xFFFFFFFF)
+    return tuple(new_payloads), tuple(new_crcs)
+
+def _write_repartition_tree(root, metadata, payloads, eigen_bytes):
+    """Write a complete canonical archive into an already-created directory."""
+    for index, payload in enumerate(payloads):
+        rel = _node_relpath(index, metadata.total_node)
+        node_path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(node_path), exist_ok=True)
+        _write_atomic(node_path, payload)
+    metadata_bytes = _format_metadata(metadata, metadata.crc32).encode("ascii")
+    _write_atomic(os.path.join(root, "metadata.txt"), metadata_bytes)
+    _write_atomic(os.path.join(root, "eigen-values.txt"), eigen_bytes)
+
+def _make_repartition_staging(parent, basename):
+    prefix = "." + (basename or "archive") + ".repartition-"
+    return tempfile.mkdtemp(prefix=prefix, suffix=".tmp", dir=parent)
+
+def _write_repartition_separate(target, metadata, payloads, eigen_bytes):
+    """Stage a separate target and rename it into place only when complete."""
+    parent = os.path.dirname(target) or "."
+    os.makedirs(parent, exist_ok=True)
+    staging = _make_repartition_staging(parent, os.path.basename(target))
+    try:
+        _write_repartition_tree(staging, metadata, payloads, eigen_bytes)
+        os.rename(staging, target)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+def _write_repartition_in_place(source, metadata, payloads, eigen_bytes):
+    """Replace ``source`` atomically using unique sibling staging."""
+    parent = os.path.dirname(source) or "."
+    staging = _make_repartition_staging(parent, os.path.basename(source))
+    backup = staging + ".old"
+    try:
+        _write_repartition_tree(staging, metadata, payloads, eigen_bytes)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    try:
+        os.rename(source, backup)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    try:
+        os.rename(staging, source)
+    except BaseException:
+        try:
+            os.rename(backup, source)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    shutil.rmtree(backup)
+
+def eigen_system_repartition(new_size_node, path, path_new="") -> bool:
+    """Repartition a compressed-eigen archive to a new node layout.\n
+    ``path`` is the source archive directory and ``path_new`` is the target
+    directory.  An empty ``path_new`` (the default) or one equal to ``path``
+    rewrites the archive in place.  ``new_size_node`` is the target node grid
+    (the number of nodes in each dimension), given as a
+    :class:`qlat_ref.base.Coordinate`, a four-element list, or a four-element
+    tuple of positive integers; ``None``, bools, non-integers and non-positive
+    values raise ``ValueError``.\n
+    The source archive is fully validated (metadata, eigen-values, node files,
+    sizes and CRCs) and the target grid is checked against the archive geometry
+    before anything is written.  The compressed payload is rearranged at the
+    raw block level; no basis/coefficient chunk is decoded or re-encoded.  The
+    output metadata is canonical and resolves ``gs``; ``eigen-values.txt`` is
+    copied byte-for-byte from the validated source.\n
+    Return values mirror qlat for valid calls: ``False`` after writing a new
+    archive (separate or in place); ``True`` for a same-grid in-place no-op or
+    a source path ending in ``.tmp``; and ``False`` without writing when a
+    separate destination already exists.  Unlike qlat, errors never leave a
+    partial destination or a fixed-name temporary directory, and the source is
+    preserved on any failure.  For in-place writes a unique sibling staging
+    directory is built completely before the swap; a separate target is staged
+    similarly and renamed only after it is complete.\n
+    qlat's helper is MPI-collective and its target node count must be at least
+    the MPI rank count; this serial reference has no such constraint and no
+    rank or node-id check.  It also does not implement
+    ``check_compressed_eigen_vectors``.
+    """
+    target_size_node = _validate_repartition_target(new_size_node)
+    source = _trim_trailing_slashes(_validate_path(path, "eigen_system_repartition"))
+    if (isinstance(path_new, str) and path_new == "") or (
+        isinstance(path_new, bytes) and path_new == b""
+    ):
+        target_path = ""
+    else:
+        target_path = _trim_trailing_slashes(
+            _validate_path(path_new, "eigen_system_repartition")
+        )
+    if source.endswith(".tmp"):
+        return True
+    loaded = CompressedEigenSystemData().load(source)
+    metadata = loaded._metadata
+    source_grid = tuple(
+        metadata.total_site[axis] // metadata.node_site[axis] for axis in range(4)
+    )
+    new_node_site, new_node_block, new_blocks = _repartition_geometry(
+        metadata, target_size_node
+    )
+    in_place = target_path == "" or target_path == source
+    if source_grid == target_size_node and in_place:
+        return True
+    if not in_place and os.path.lexists(target_path):
+        return False
+    eigen_path = os.path.join(source, "eigen-values.txt")
+    with open(eigen_path, "rb") as fp:
+        eigen_bytes = fp.read()
+    new_payloads, new_crcs = _repartition_node_payloads(
+        metadata,
+        loaded._node_payloads,
+        target_size_node,
+        new_node_block,
+        new_blocks,
+    )
+    new_metadata = _Metadata(
+        node_site=new_node_site,
+        block_site=metadata.block_site,
+        ls=metadata.ls,
+        node_block=new_node_block,
+        neig=metadata.neig,
+        nkeep=metadata.nkeep,
+        nkeep_single=metadata.nkeep_single,
+        blocks=new_blocks,
+        fp16_coef_exp_share_floats=metadata.fp16_coef_exp_share_floats,
+        total_site=metadata.total_site,
+        total_node=_volume(target_size_node),
+        crc32=new_crcs,
+    )
+    if in_place:
+        _write_repartition_in_place(source, new_metadata, new_payloads, eigen_bytes)
+    else:
+        _write_repartition_separate(
+            target_path, new_metadata, new_payloads, eigen_bytes
+        )
+    return False

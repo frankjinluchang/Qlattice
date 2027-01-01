@@ -122,8 +122,7 @@ only (or ``None`` where optional); ``LatData.dtype`` is a ``DataType`` while
 typed-name shims and dtype alias strings are removed. ``DataType`` is the
 only element-type selector for fields and selections, and ``LatData`` accepts
 only the 7 base storage dtypes. See
-``docs/qlat-utils/qlat_lat_data.md`` for the full API and
-``docs/contents/latdata-migration.md`` for the old→new mapping, removed names,
+``docs/qlat-utils/qlat_lat_data.md`` for the full API, removed legacy names,
 ``DataType`` conversion helpers and known limitations. Python ``LatData``
 arithmetic operators and ``set_zero()`` are removed; use a writable zero-copy
 ``np.asarray(ld)`` view for in-place operations (``to_numpy()`` is a copy),

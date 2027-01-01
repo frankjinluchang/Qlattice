@@ -70,15 +70,18 @@ fall back to a non-empty `new_size_node` argument, so an archive without
 `geon-info.txt` requires the caller to supply the grid
 (`qlat/qlat/lib/fields-io.cpp:894-910`).
 
-Creating a fresh writer on an existing archive path is rejected. Appending
-(`is_append=True`) reuses the grid recorded in `geon-info.txt` (warning if the
-argument differs), repairs an incomplete tail record by truncating each record
-file back to the end of the last complete record (warning when it truncates),
-and extends the existing `index.qar` (`qlat/qlat/lib/fields-io.cpp:770-885`).
-Arbitrary garbage appended after the last valid record is not repaired: the
-append's record scan fails with `ValueError` (`offset_start + pos ==
-offset_end`, from the QFile exact-extent check) rather than truncating the
-junk away.
+In the qlat C++ writer, creating a fresh writer on an existing archive path is
+rejected. Appending (`is_append=True`) reuses the grid recorded in
+`geon-info.txt` (warning if the argument differs), repairs an incomplete tail
+record by truncating each record file back to the end of the last complete
+record (warning when it truncates), and extends the existing `index.qar`
+(`qlat/qlat/lib/fields-io.cpp:770-885`).  That writer does not repair arbitrary
+garbage appended after the last valid record: the append's record scan fails
+with `ValueError` (`offset_start + pos == offset_end`, from the QFile
+exact-extent check) rather than truncating the junk away.  The pure-NumPy
+`qlat_ref` append path differs: it drops the garbage and keeps the common
+complete-record prefix; see
+[Streaming IO in `qlat_ref`](#streaming-io-in-qlat-ref).
 
 ## Record layout
 
@@ -103,15 +106,19 @@ not valid if `tag_len <= 0`, `nd != 4`, the grid does not match, or
 when it is loaded (`read_data`, `qlat/qlat/lib/fields-io.cpp:550-584`); it
 does not invalidate records already registered before it.
 
-A truncated tail and a garbage tail behave differently. If the last record
-file is truncated inside its final record's payload, the archive still opens
-and `reader.list()` includes the records before it; the truncated record's
-name is still registered from its intact header (with a `file_size not large
-enough` warning), but loading it raises `ValueError` from the exact-extent read
-check (`offset_start + pos == offset_end`). If a record header itself is cut
-off, the scan simply stops at the preceding complete record. Arbitrary bytes
-appended after the last valid record are not ignored: both opening the archive
-and appending to it fail with the same `ValueError` while scanning the tail.
+In qlat's C++ reader, a truncated tail and a garbage tail behave differently.
+If the last record file is truncated inside its final record's payload, the
+archive still opens and `reader.list()` includes the records before it; the
+truncated record's name is still registered from its intact header (with a
+`file_size not large enough` warning), but loading it raises `ValueError` from
+the exact-extent read check (`offset_start + pos == offset_end`). If a record
+header itself is cut off, the scan simply stops at the preceding complete
+record. Arbitrary bytes appended after the last valid record are not ignored:
+in qlat's C++ reader, both opening the archive and appending to it fail with
+the same `ValueError` while scanning the tail.  The pure-NumPy `qlat_ref`
+reader also rejects a garbage tail on strict open/list, but its append path
+repairs it by truncating every node stream to the common complete-record
+prefix (see [Streaming IO in `qlat_ref`](#streaming-io-in-qlat-ref)).
 
 ### Dense `Field` payload
 
@@ -225,6 +232,46 @@ When `index.qar` is present, the reader loads these descriptors and uses their
 offsets. When it is absent, the reader scans each node's record headers to
 populate the field map; `fields_build_index` can later rebuild the index
 (`qlat/qlat/lib/fields-io.cpp:894-940, 1589-1675`).
+
+## Streaming IO in `qlat_ref`
+
+The pure-NumPy reference reads and writes the same on-disk format in one
+process, serially.  Its reader and writer use the streaming QAR layer for
+`index.qar`; the per-node record files remain plain, append-only
+qlat-compatible streams and are never split.
+
+**Writer.**  `open_fields(path, "w", new_size_node)` creates the directory,
+`geon-info.txt` and the empty per-node record files immediately.  `Field` and
+`SelectedField` saves append each record directly to the per-node streams; only
+the record offsets and lengths are retained for the index.  `flush()` and
+`close()` rebuild `index.qar` and its optional `.idx` through `QarWriter`, with
+one QAR member per stored field record in archive order.  Because `index.qar`
+is a real QAR file written by `QarWriter`, it can itself rotate across
+`index.qar.vN` volumes under the QAR threshold (see
+[QAR multiple volumes](../../qlat-utils/formats/qar.md#multiple-volumes)).
+Reopening for append header-scans the node files, truncates every node stream to
+the common complete-record prefix (a record must be complete and agree in name,
+sparsity, lattice size and node grid across all nodes), and then appends new
+records without loading existing payloads.  `fields_build_index` writes only
+the index: node streams stay byte-for-byte unchanged, duplicate-name records are
+preserved, and a corrupt payload does not prevent the rebuild because metadata
+comes from header scans.
+
+**Reader.**  Opening an archive scans node record headers only, seeking over
+payloads, so `list`, `has`, `is_sparse_field` and `has_duplicates` do not read
+payload bytes.  The reader opens `index.qar` with `QarReader(..., use_index=False)`
+and uses its member order when that index is readable; an absent or broken index
+falls back to the first-seen header-scan order, and records appended after the
+index was written are appended to the list.  Only the requested field's per-node
+records are read when it is loaded; other fields' payloads are untouched.
+Record headers are revalidated and the CRC is checked at that load, not when the
+archive is opened: a CRC mismatch therefore fails the affected load while
+opening, listing and unrelated fields still work.  `entry()` is the explicit
+compatibility helper that materializes the raw records for one field.
+
+See the [qlat_ref overview](../../qlat-ref/qlat_ref_overview.md#field-archive-streaming)
+for the serial API surface and the multi-volume rotation/configuration
+differences.
 
 ## Related pages and sources
 

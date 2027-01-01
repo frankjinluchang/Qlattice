@@ -64,9 +64,9 @@ lattice coordinate.  It mirrors `qlat_utils.Coordinate`:
 
 ## `Geometry`
 
-`Geometry` mirrors `qlat.geometry.Geometry`: the total and local lattice size,
-the node decomposition, the halo expansion and the even/odd partitioning.  The
-constructor forms are
+`Geometry` follows `qlat.geometry.Geometry` for the single-process subset: the
+total and local lattice size, the node decomposition, the halo expansion and
+the even/odd partitioning.  The constructor forms are
 
     Geometry()                                   # all zero, uninitialized
     Geometry(total_site)                         # one MPI node: local == total
@@ -75,6 +75,19 @@ constructor forms are
 
 where every lattice size is a `Coordinate` (as in qlat, a plain list is not
 accepted by the `1`- and `3`-argument forms).
+
+The three-argument forms address a single node only: the `id_node` form
+requires `id_node == 0`, the `coor_node` form requires the first argument to be
+the zero coordinate, and both require `size_node == [1, 1, 1, 1]`.  Any
+nonzero id/coordinate or non-unit `size_node` raises `ValueError` before the
+geometry is built (message prefix
+`Geometry: single-process qlat_ref requires single-node metadata`).  Valid
+three-argument forms keep the supplied `node_site`, including zero extents.
+Every accepted initialized geometry satisfies
+`total_site == node_site == local_site`, `total_volume == local_volume`,
+`size_node == [1, 1, 1, 1]`, `num_node == 1`, `id_node == 0`, and
+`coor_node == [0, 0, 0, 0]`.  The all-zero `Geometry()` remains the
+uninitialized case described under [Deviation: No MPI](#deviation-no-mpi).
 
 The geometry members are the ones qlat's numerical code reads:
 
@@ -284,20 +297,30 @@ first-coordinate-fastest site order as the colour-matrix fields, so
 
 ## Deviation: No MPI
 
-`qlat_ref` is single-process.  The quantities qlat splits across MPI nodes are
-the global ones here:
+`qlat_ref` is single-process and rejects multi-node `Geometry` metadata (see
+[Geometry](#geometry)).  The quantities qlat splits across MPI nodes are the
+global ones here:
 
 - `node_site == total_site`, `coor_node == 0`, `id_node == 0`, `num_node == 1`
-  for a non-degenerate geometry (and `num_node == 0` for the all-zero
-  `Geometry()`);
-- `glb_sum()` is the plain NumPy sum over the local (== global) sites;
-- there is no broadcast, so `metropolis_accept` returns the flag directly.
+  for every initialized geometry, including zero-extent node sites; the
+  uninitialized all-zero `Geometry()` has `num_node == 0`;
+- `FieldColorMatrix.glb_sum()` and `FieldRealD.glb_sum()` are plain NumPy sums
+  over the local (== global) sites; the generic `Field.glb_*` reductions return
+  a `SelectedPoints` with the same values (see the
+  [single-node policy](qlat_ref_overview.md#single-node-and-no-mpi-policy));
+- there is no MPI communication or root/lifecycle broadcast helper; identity
+  `bcast` methods exist (`LatData.bcast`, `PointsSelection.bcast` and
+  `bcast_via_ld`), while `SelectedPoints.bcast` is absent, so
+  `metropolis_accept` returns `(flag, accept_prob)` directly.
 
 `FieldRealD.glb_sum()` follows the same rule and returns the plain NumPy sum
 rather than qlat's selected-points container.
 
 The names keep qlat's `_node` suffix for the HMC quantities because they are
-qlat's names, even though here the node-local value is the global one.
+qlat's names, even though here the node-local value is the global one.  See the
+[single-node policy](qlat_ref_overview.md#single-node-and-no-mpi-policy) for the
+complete list of serial MPI-shaped APIs, ignored `is_sync_node` flags and
+absent helpers.
 
 Everything else follows qlat: `Geometry()` is empty but safe in **both**
 packages (qlat-issue-9, fixed upstream), the `.lat` format is shared, and the
@@ -310,9 +333,10 @@ cd qlat-ref
 python3 -m unittest discover -s tests -t . -v
 ```
 
-The type checks are in `tests/test_types.py` (construction, the buffer layout,
-the array bridge, `set_rand` determinism, the `*` algebra, `.lat` round trips,
-the typed unitarity contract and pickling) and `tests/test_invariants.py`
+The type checks are in `tests/test_types.py` (construction, the single-node
+`Geometry` constructor policy, the buffer layout, the array bridge, `set_rand`
+determinism, the `*` algebra, `.lat` round trips, the typed unitarity contract
+and pickling) and `tests/test_invariants.py`
 (unitarity and determinism of the random fixtures, trivially fixed
 configurations).  `qlat/tests/test_ref_interface_parity.py` additionally
 asserts that every method and attribute listed here exists on the live qlat type

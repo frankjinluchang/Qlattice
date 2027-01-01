@@ -1414,16 +1414,44 @@ class ArchiveRecordValidationTest(unittest.TestCase):
         finally:
             reader.close()
 
-    def test_garbage_record_tail_is_rejected_for_read_and_append(self):
+    def test_garbage_record_tail_is_rejected_by_reader_and_repaired_by_append(self):
         root = self.tmp / "garbage-tail"
         total = [2, 2, 2, 2]
         f_arr = np.arange(32, dtype=np.float64).reshape(16, 2) - 4.0
         data_path = self._write_field_archive(root, total, [("f", 2, f_arr)])
-        data_path.write_bytes(data_path.read_bytes() + b"GARBAGE" * 4)
+        original = data_path.read_bytes()
+        data_path.write_bytes(original + b"GARBAGE" * 4)
         with self.assertRaisesRegex(ValueError, "malformed archive tag"):
             q.open_fields(str(root), "r")
-        with self.assertRaisesRegex(ValueError, "malformed archive tag"):
-            q.open_fields(str(root), "a")
+        # Appending treats the unparseable tail as corruption to drop: it
+        # truncates the node back to the last complete record, refreshes the
+        # index, and continues writing.
+        after_arr = np.arange(16, dtype=np.float64).reshape(16, 1) + 3000.0
+        after = q.Field(
+            q.DataType.RealD,
+            geo=q.Geometry(q.Coordinate(total)),
+            multiplicity=1,
+        )
+        np.asarray(after)[...] = after_arr
+        writer = q.open_fields(str(root), "a")
+        try:
+            self.assertEqual(list(writer.list()), ["f"])
+            self.assertEqual(data_path.read_bytes(), original)
+            self.assertEqual(after.save(writer, field_name="after"), 128)
+        finally:
+            writer.close()
+        self.assertTrue(data_path.read_bytes().startswith(original))
+        reader = q.open_fields(str(root), "r")
+        try:
+            self.assertEqual(list(reader.list()), ["f", "after"])
+            loaded_f = q.Field(q.DataType.RealD)
+            self.assertEqual(loaded_f.load(reader, field_name="f"), 256)
+            np.testing.assert_array_equal(np.asarray(loaded_f), f_arr)
+            loaded_after = q.Field(q.DataType.RealD)
+            self.assertEqual(loaded_after.load(reader, field_name="after"), 128)
+            np.testing.assert_array_equal(np.asarray(loaded_after), after_arr)
+        finally:
+            reader.close()
 
     def test_multi_node_field_with_a_truncated_tail_node_is_rejected(self):
         root = self.tmp / "multinode-truncated-tail"

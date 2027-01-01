@@ -131,6 +131,101 @@ class TestEmptyGeometry(unittest.TestCase):
             x = geo.coordinate_from_index(index)
             self.assertEqual(geo.index_from_coordinate(x), index)
 
+class TestSingleNodeGeometryPolicy(unittest.TestCase):
+    """
+    Three-argument ``Geometry`` must not silently discard node metadata.\n
+    ``qlat_ref`` is single-node, so ``size_node`` must be ``[1, 1, 1, 1]`` and
+    the node id/coordinate must be the origin; declarations of more than one
+    node are rejected before an inconsistent geometry can be built.
+    """
+
+    def assert_single_node(self, geo, expected_node_site):
+        self.assertEqual(geo.total_site, expected_node_site)
+        self.assertEqual(geo.node_site, expected_node_site)
+        self.assertEqual(geo.local_site, expected_node_site)
+        self.assertEqual(geo.total_volume, geo.local_volume)
+        self.assertEqual(geo.size_node.to_list(), [1, 1, 1, 1])
+        self.assertEqual(geo.num_node, 1)
+        self.assertEqual(geo.id_node, 0)
+        self.assertEqual(geo.coor_node.to_list(), [0, 0, 0, 0])
+        self.assertTrue(geo.is_only_local)
+
+    def test_valid_single_node_forms_are_preserved(self):
+        node_site = qr.Coordinate([2, 2, 2, 2])
+        unit_grid = qr.Coordinate([1, 1, 1, 1])
+        origin = qr.Coordinate()
+        zero_extent = qr.Coordinate([4, 4, 4, 0])
+        cases = [
+            ("one-argument", qr.Geometry(node_site), node_site),
+            ("id_node three-argument", qr.Geometry(0, unit_grid, node_site), node_site),
+            (
+                "coor_node three-argument",
+                qr.Geometry(origin, unit_grid, node_site),
+                node_site,
+            ),
+            (
+                "zero node-site extent",
+                qr.Geometry(0, unit_grid, zero_extent),
+                zero_extent,
+            ),
+        ]
+        for form, geo, expected_node_site in cases:
+            with self.subTest(form=form):
+                self.assert_single_node(geo, expected_node_site)
+
+    def test_multinode_id_coor_and_size_metadata_is_rejected(self):
+        unit_grid = qr.Coordinate([1, 1, 1, 1])
+        multi_grid = qr.Coordinate([2, 1, 1, 1])
+        node_site = qr.Coordinate([2, 2, 2, 2])
+        cases = [
+            ("nonzero id with unit grid", 1, unit_grid, node_site),
+            ("nonzero id with multi grid", 1, multi_grid, node_site),
+            ("zero id with multi grid", 0, multi_grid, node_site),
+            (
+                "nonzero coor with unit grid",
+                qr.Coordinate([1, 0, 0, 0]),
+                unit_grid,
+                node_site,
+            ),
+            ("origin coor with multi grid", qr.Coordinate(), multi_grid, node_site),
+            (
+                "nonzero coor with multi grid",
+                qr.Coordinate([0, 1, 0, 0]),
+                qr.Coordinate([1, 2, 1, 1]),
+                node_site,
+            ),
+            ("zero id with zero grid", 0, qr.Coordinate([0, 1, 1, 1]), node_site),
+            (
+                "origin coor with zero grid",
+                qr.Coordinate(),
+                qr.Coordinate([0, 1, 1, 1]),
+                node_site,
+            ),
+        ]
+        for case, first, size_node, node_site_arg in cases:
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(ValueError, "single-node metadata"):
+                    qr.Geometry(first, size_node, node_site_arg)
+
+    def test_single_node_glb_sum_covers_total_volume(self):
+        node_site = qr.Coordinate([2, 2, 2, 2])
+        unit_grid = qr.Coordinate([1, 1, 1, 1])
+        cases = [
+            ("one-argument", qr.Geometry(node_site)),
+            ("id_node three-argument", qr.Geometry(0, unit_grid, node_site)),
+            (
+                "coor_node three-argument",
+                qr.Geometry(qr.Coordinate(), unit_grid, node_site),
+            ),
+        ]
+        for form, geo in cases:
+            with self.subTest(form=form):
+                field = qr.Field(qr.DataType.RealD, geo, 1)
+                field.set_unit(1.0)
+                values = np.asarray(field.glb_sum()).reshape(-1)
+                self.assertEqual(values.shape, (1,))
+                self.assertEqual(float(values[0]), float(geo.total_volume))
+
 class TestArrayBridge(unittest.TestCase):
     def test_field_round_trips_through_the_bridge(self):
         gf = qr.GaugeField(qr.Geometry(qr.Coordinate(TOTAL_SITE)))
