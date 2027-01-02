@@ -62,7 +62,13 @@ uses `base` for `Coordinate`).  Their public names are re-exported the same
 way.  `compressed_eigen` also provides the serial, strict
 `eigen_system_repartition(new_size_node, path, path_new="")` helper, exported as
 `qlat_ref.eigen_system_repartition`, which rewrites an archive on another node
-grid at the raw block level; see the
+grid at the raw block level, and the serial node-CRC checker
+`check_compressed_eigen_vectors(path)` (also in `qlat_ref.__all__`), which
+renames `metadata.txt` to `metadata.txt.wrong_crc` and returns `True` on a
+mismatch.  Its internal FP16 reference helpers implement the documented group
+decoder and inverse map with an explicit exponent for reference tests; there is
+no public automatic on-save FP16 exponent selection or re-encoding, because
+qlat has no encoder and the format defines no canonical rule.  See the
 [compressed-eigen page](../docs/qlat/formats/compressed-eigen.md#repartitioning).
 
 `qlat_ref` runs in one process and has no MPI.  Field archive IO and
@@ -105,17 +111,20 @@ top-level names.
 
 Before each segment, `QarWriter` rotates when the current volume's size
 (already-written headers included) plus the next payload length exceeds the
-limit; segments are never split.  The first segment always stays on the
-non-empty base, so `qlat_ref` does not emit the header-only-base plus `.v1` shape
-that `qlat_utils` can produce for an oversized first segment (the reader accepts
-both).  Thresholds are positive integers only:
+limit; segments are never split.  The first segment stays on the non-empty base
+in both `qlat_ref` and `qlat_utils`, even when it is oversized, so generated
+indexes begin at volume 0; the readers still accept the historical
+`qlat_utils` header-only-base plus `.v1` shape (and an index beginning at volume
+1).  Thresholds are positive integers only:
 `set_qar_multi_vol_max_size(None)` restores the fixed 500 GB default; `qlat_ref`
 ignores `q_qar_multi_vol_max_size`, while `qlat_utils` uses it for its default
 and accepts zero/negative thresholds as no splitting.  Opening a writer removes
 stale `.vN` companions and `.idx`.  Reads require contiguous volumes; malformed
 headers or trailing bytes, missing companions, and malformed or stale `.idx`
 files raise `QarFormatError`; a malformed or stale `.idx` matters when
-`use_index` is true.
+`use_index` is true.  A present index is checked against the scanned archive
+metadata, including each entry's entry number; wrong, duplicate or out-of-order
+entry numbers are rejected.
 `use_index=False` skips only the index check.  Index order and coverage are not
 required; uncovered records still list.
 
@@ -223,8 +232,8 @@ running from inside it) still works as a no-install fallback.
 
 The tests are a standard-library `unittest` suite in `tests/` (they are part of
 the source tree and of the sdist, but are not installed with the package).  It
-is **600 tests in 22 test modules**, all run by default (**0 skipped, 0 xfailed;
-783 subtests**), and it is **qlat-free**: the runtime package and committed test
+is **609 tests in 22 test modules**, all run by default (**0 skipped, 0 xfailed;
+811 subtests**), and it is **qlat-free**: the runtime package and committed test
 modules import no `qlat` or `qlat_utils`, and the tests need only `numpy`.  The
 developer-only fixture generators `tests/data/make-*.py` may import `qlat`; they
 regenerate the committed reference vectors and are not runtime or test
@@ -279,18 +288,18 @@ python3 -m unittest discover -s qlat-ref/tests -t qlat-ref -v
 The historical `python3 -m qlat_ref.tests` entry point still works as a thin
 shim around the same suite.
 
-**Timings** (600 tests in 22 test modules, all run by default; measured in the
+**Timings** (609 tests in 22 test modules, all run by default; measured in the
 project's Nix environment, with pytest and pytest-xdist installed):
 
 | Invocation | Result |
 |---|---|
-| `pytest` (default, xdist with up to 8 workers) | **41.77 s** |
-| `pytest -n 0` (serial) | **97.90 s** |
-| `unittest discover` (serial, no xdist needed) | same suite, serial timing not repeated in this run |
-| Nix install check (`pytestCheckHook`, default pytest) | **38.92 s** (600 passed, 783 subtests) |
+| `pytest` (default, xdist with up to 8 workers) | **42.24 s** (609 passed, 811 subtests) |
+| `pytest -n 0` (serial) | supported; timing not repeated in this pass |
+| `unittest discover` (serial, no xdist needed) | same suite; serial timing not repeated in this pass |
+| Nix install check (`pytestCheckHook`, default pytest) | **40.53 s** (609 passed, 811 subtests) |
 
-The direct environment lacks `pytest-subtests`, so the direct runs above report
-only pass counts; the Nix install check reports the 783 subtests.
+The direct default xdist run reports the same **609 passed, 811 subtests** as
+the Nix install check.
 
 `TestPackaging` in `tests/test_interface_parity.py` locates `meson.build`
 relative to the source tree and fails hard if it is missing (no skip fallback).
@@ -310,7 +319,8 @@ in `qlat/tests/test_ref_parity.py` (numerical parity) and
 `qlat` owns them because it is the package that depends on `qlat_ref`, now as a
 check-time dependency; the parity modules import `qlat_ref` unconditionally (a
 missing package is a collection error, not a skip), and the `qlat_ref` side
-needs no `qlat` or `qlat_utils` at all.  None of the test modules below imports
+needs no `qlat` or `qlat_utils` at all.  The shared-function registration
+includes `check_compressed_eigen_vectors`.  None of the test modules below imports
 `qlat` or `qlat_utils`; the developer-only `tests/data/make-*.py` generators
 are not test modules:
 
@@ -336,9 +346,9 @@ are not test modules:
 | `tests/test_field_io_format.py` | frozen field and field-selection format oracles, native `sizeof(M)` multiplicity scaling, selection IO rules, and archive record validation |
 | `tests/test_field_archive_streaming.py` | header-only archive open, target-field record reads, deferred CRC, direct streaming writes, multi-volume `index.qar`, index-only rebuild, and append/tail repair without payload loads |
 | `tests/test_lat_data.py` | LatData metadata/payload limits, strict decimal and CRC parsing, truncation and trailing bytes, and directory-path errors |
-| `tests/test_qar_format.py` | frozen QAR archive/index parsing and building, multi-volume reads, and strict validation against the byte oracles |
+| `tests/test_qar_format.py` | frozen QAR archive/index parsing and building, multi-volume reads, strict validation against the byte oracles, and companion-index entry-number validation (wrong, duplicate and out-of-order entries) |
 | `tests/test_qar_streaming.py` | header-only QAR metadata scans, lazy payload access, multi-volume rotation and segment forms, stale-set cleanup, config validation, and frozen `qlat_utils` volumes |
-| `tests/test_compressed_eigen_format.py` | compressed-eigen metadata and eigenvalue parsing, node-file size/CRC checks, canonical save and raw-block repartition against the frozen archives |
+| `tests/test_compressed_eigen_format.py` | compressed-eigen metadata and eigenvalue parsing, node-file size/CRC checks, canonical save and raw-block repartition against the frozen archives, serial `check_compressed_eigen_vectors` node-CRC behavior, and the internal FP16 group decoder/inverse map with all-FP16 archive and repartition coverage |
 | `tests/test_interface_parity.py` | the public surface (`__all__` resolves), the gauge-facade defaults, the declared behaviour observable without `qlat`, and the packaging checks (source-relative `meson.build` lookup; missing file is a hard failure, not a skip) |
 
 `tests/data/` holds the reference vectors (`rng-vectors.json`,

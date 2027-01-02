@@ -198,7 +198,12 @@ selection, unlike the [local SelectedField file](selected-field.md).
   Field formats: all canonical dtypes except `Long`, `Int`, `Char`, and
   `Coordinate`. The caller must request the same precision when reading.
   A width-changing conversion changes the stored word representation; the
-  record contains no dtype or precision tag.
+  record contains no dtype or precision tag. Archive dense and selected loads
+  raise `ValueError` for detectable precision, payload-size, and shard or
+  selected-block multiplicity mismatches on every rank; a mismatch whose
+  payload size is divisible by the read dtype can still be silently
+  reinterpreted. See
+  [Known limitations](../formats.md#known-limitations).
 - The record stores no dtype tag. `reader.read(fn, obj)` interprets the bytes
   as `obj.dtype`; `reader.read_raw(fn)` reads a `Char` `Field` or
   `SelectedField` view.
@@ -229,8 +234,9 @@ members are written through `write_from_data(qar_index, show(idx), "", ...)`
 as fields are saved (`qlat/qlat/lib/fields-io.cpp:1629-1648`).
 
 When `index.qar` is present, the reader loads these descriptors and uses their
-offsets. When it is absent, the reader scans each node's record headers to
-populate the field map; `fields_build_index` can later rebuild the index
+offsets. When it is absent or malformed, the reader warns and falls back
+collectively to scanning each node's record headers to populate the field map;
+`fields_build_index` can later rebuild the index
 (`qlat/qlat/lib/fields-io.cpp:894-940, 1589-1675`).
 
 ## Streaming IO in `qlat_ref`

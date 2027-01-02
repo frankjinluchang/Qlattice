@@ -18,6 +18,7 @@ Public API::\n
     obj.metadata                             # read-only mapping
     obj.eigen_values                         # read-only tuple of floats
     obj.node_site, obj.block_site, obj.ls, obj.node_block, ...\n
+    check_compressed_eigen_vectors(path) -> bool\n
     eigen_system_repartition(new_size_node, path, path_new="") -> bool\n
 ``path`` may be ``str``, ``bytes`` or ``os.PathLike``; any other type raises
 ``TypeError``, and an empty path or a path containing a NUL byte raises
@@ -48,10 +49,18 @@ Deviations from qlat (which has MPI and an opaque handle):\n
   as in qlat.  There is no collective all-rank reduction, so the per-rank
   failures qlat raises as collective ``ValueError``s are simply serial
   ``ValueError``s here.
+* ``check_compressed_eigen_vectors`` is implemented as a serial node-CRC
+  check.  A mismatch renames ``metadata.txt`` to ``metadata.txt.wrong_crc``
+  and returns ``True``; the check does not read ``eigen-values.txt`` or
+  validate node-file sizes, matching qlat.  Unlike qlat, it has no collective
+  error reduction and the rename is serial.
 * ``eigen_system_repartition`` is implemented as a serial raw-block
-  rearrangement; ``check_compressed_eigen_vectors`` and FP16 coefficient
-  encoding are not implemented.  The format's FP16 size formulas are still
-  used when computing node-file sizes and rearranging blocks.\n
+  rearrangement.  The public handle still keeps node payloads opaque and never
+  encodes coefficients; qlat's save path likewise copies the loaded compressed
+  bytes.  The internal helpers ``_read_floats_fp16``/``_encode_fp16_group``
+  implement the documented FP16 group decoder and inverse map with an explicit
+  exponent for reference tests.  No automatic exponent selection or on-save
+  FP16 re-encoding is provided, because qlat has no encoder to mirror.\n
 * The repartition helper validates the full source archive and target grid
   before writing, stages output in a unique sibling directory, and leaves no
   partial destination or fixed-name temporary directory.  qlat's wrapper
@@ -70,6 +79,7 @@ import numbers
 import os
 import re
 import shutil
+import struct
 import tempfile
 import types
 import zlib
@@ -77,11 +87,16 @@ from dataclasses import dataclass
 
 from .base import Coordinate
 
-__all__ = ["CompressedEigenSystemData", "eigen_system_repartition"]
+__all__ = [
+    "CompressedEigenSystemData",
+    "check_compressed_eigen_vectors",
+    "eigen_system_repartition",
+]
 
 _METADATA_PREFIX = "malformed compressed-eigen metadata: "
 _EIGEN_PREFIX = "malformed compressed-eigen eigen-values: "
 _REPARTITION_PREFIX = "eigen_system_repartition: "
+_CHECK_PREFIX = "check_compressed_eigen_vectors: "
 
 _INT_TOKEN = re.compile(r"^[+-]?[0-9]+$")
 _CRC_TOKEN = re.compile(r"^[0-9A-Fa-f]{8}$")
@@ -99,12 +114,118 @@ _LEGACY_TOTAL_SITE_CANDIDATES = (
     (16, 16, 16, 32),
 )
 
+_FP16_BASE = 1.4142135623730950488
+_FP16_EXP_BIAS = 32767
+_FP16_SAMPLE_MAX = 0xFFFF
+_F32 = struct.Struct("<f")
+
 def _volume(site):
     return int(site[0]) * int(site[1]) * int(site[2]) * int(site[3])
 
 def _fp16_size(float_count, share_floats):
     """Byte size of ``float_count`` FP16 samples, ``share_floats`` per exponent."""
     return (float_count + float_count // share_floats) * 2
+
+def _f32(value):
+    """Round ``value`` to binary32, mirroring qlat's ``RealF`` arithmetic."""
+    try:
+        return _F32.unpack(_F32.pack(value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
+
+def _unmap_fp16_exp(exp):
+    """Decode an FP16 exponent word exactly as qlat's ``unmap_fp16_exp``."""
+    de = _f32(int(exp) - _FP16_EXP_BIAS)
+    try:
+        value = math.pow(_FP16_BASE, de)
+    except OverflowError:
+        value = math.inf
+    return _f32(value)
+
+def _fp_unmap(val, min_value, max_value, n):
+    """Map one unsigned sample word to a binary32 value (qlat ``fp_unmap``)."""
+    min_f = _f32(min_value)
+    max_f = _f32(max_value)
+    sample = _f32(_f32(val + 0.5) * _f32(max_f - min_f))
+    return _f32(min_f + _f32(sample / _f32(n + 1)))
+
+def _fp_map(value, min_value, max_value, n):
+    """Map a binary32 value to its sample word (qlat ``fp_map``)."""
+    value_f = _f32(value)
+    min_f = _f32(min_value)
+    max_f = _f32(max_value)
+    ratio = _f32(_f32(value_f - min_f) / _f32(max_f - min_f))
+    mapped = int(_f32(_f32(n + 1) * ratio))
+    if mapped == n + 1:
+        mapped = n
+    return mapped
+
+def _read_floats_fp16(data, float_count, share_floats):
+    """Decode ``float_count`` FP16 samples from ``data`` into a list of floats.\n
+    The group layout is qlat's: one little-endian exponent word followed by
+    ``share_floats`` little-endian sample words.  ``float_count`` samples occupy
+    ``_fp16_size(float_count, share_floats)`` bytes.  Matching qlat's decode
+    path, the size is checked before the sample/group divisibility assertion.
+    """
+    if not isinstance(float_count, int) or isinstance(float_count, bool):
+        raise ValueError("float_count must be an integer")
+    if not isinstance(share_floats, int) or isinstance(share_floats, bool):
+        raise ValueError("share_floats must be an integer")
+    if float_count < 0:
+        raise ValueError("float_count must be non-negative")
+    if share_floats <= 0:
+        raise ValueError("share_floats must be positive")
+    payload = bytes(data)
+    expected = _fp16_size(float_count, share_floats)
+    if len(payload) != expected:
+        raise ValueError(
+            "FP16 data size %d does not match expected %d bytes"
+            % (len(payload), expected)
+        )
+    if float_count % share_floats != 0:
+        raise ValueError(
+            "FP16 sample count %d is not divisible by share count %d"
+            % (float_count, share_floats)
+        )
+    values = []
+    group_bytes = 2 * (share_floats + 1)
+    for group_index in range(float_count // share_floats):
+        start = group_index * group_bytes
+        words = struct.unpack_from("<%dH" % (share_floats + 1), payload, start)
+        max_value = _unmap_fp16_exp(words[0])
+        min_value = _f32(-max_value)
+        for sample in words[1:]:
+            values.append(_fp_unmap(sample, min_value, max_value, _FP16_SAMPLE_MAX))
+    return values
+
+def _encode_fp16_group(samples, exponent):
+    """Encode one FP16 group with an explicit exponent word.\n
+    This mirrors the documented inverse ``fp_map`` for a caller-selected
+    exponent; it does not choose an exponent, because qlat has no encoder and
+    the format does not specify a canonical exponent-selection rule.  Samples
+    outside the exponent's representable range raise ``ValueError``.
+    """
+    if not isinstance(exponent, int) or isinstance(exponent, bool):
+        raise ValueError("exponent must be an integer")
+    if not 0 <= exponent <= _FP16_SAMPLE_MAX:
+        raise ValueError("exponent must fit in an unsigned 16-bit word")
+    samples = list(samples)
+    if not samples:
+        raise ValueError("an FP16 group must contain at least one sample")
+    max_value = _unmap_fp16_exp(exponent)
+    if not math.isfinite(max_value) or max_value <= 0.0:
+        raise ValueError("exponent does not produce a finite FP16 value range")
+    min_value = _f32(-max_value)
+    words = [exponent]
+    for index, sample in enumerate(samples):
+        mapped = _fp_map(sample, min_value, max_value, _FP16_SAMPLE_MAX)
+        if mapped < 0 or mapped > _FP16_SAMPLE_MAX:
+            raise ValueError(
+                "sample %r at index %d is outside the representable FP16 "
+                "group range" % (sample, index)
+            )
+        words.append(mapped)
+    return struct.pack("<%dH" % len(words), *words)
 
 def _node_relpath(id_node, total_node):
     """Return ``%02d/%010d.compressed`` for a node index (32-directory cap)."""
@@ -452,6 +573,64 @@ def _validate_path(path, context="CompressedEigenSystemData"):
     if "\x00" in raw:
         raise ValueError(f"{context}: path must not contain a NUL byte")
     return raw
+
+def _strip_geon_info(path):
+    """Strip a trailing ``/geon-info.txt`` path component, as qlat does."""
+    suffix = "/geon-info.txt"
+    if path.endswith(suffix):
+        return path[: -len(suffix)]
+    return path
+
+def check_compressed_eigen_vectors(path):
+    """Return ``True`` if a compressed-eigen node file fails its CRC check.\n
+    The check reads ``metadata.txt`` and every node file only; it does not
+    validate node-file sizes or read ``eigen-values.txt``.  On the first CRC
+    mismatch it renames ``metadata.txt`` to ``metadata.txt.wrong_crc`` and
+    returns ``True``; a valid archive leaves the directory untouched and
+    returns ``False``.  A trailing ``/geon-info.txt`` component is stripped
+    from ``path`` before the archive is inspected.\n
+    ``path`` may be ``str``, ``bytes`` or ``os.PathLike``; any other type
+    raises ``TypeError``, and an empty path or one containing a NUL byte
+    raises ``ValueError``.  Missing or unreadable ``metadata.txt`` raises
+    ``ValueError`` with qlat's ``malformed compressed-eigen metadata``
+    prefix; malformed metadata raises the same parse errors as ``load``, and
+    a missing or unreadable node file raises ``ValueError``.  This serial
+    reference has no MPI reduction, so a failure is raised locally rather than
+    collectively; a mismatch in one node still returns ``True`` after all
+    nodes are checked.
+    """
+    root = _strip_geon_info(_validate_path(path, "check_compressed_eigen_vectors"))
+    metadata_path = os.path.join(root, "metadata.txt")
+    try:
+        with open(metadata_path, "rb") as fp:
+            metadata_data = fp.read()
+    except OSError as exc:
+        raise ValueError(
+            _METADATA_PREFIX + f"cannot read {metadata_path!r}: {exc.strerror or exc}"
+        ) from None
+    metadata = _parse_metadata(metadata_data)
+    failed = False
+    for index in range(metadata.total_node):
+        rel = _node_relpath(index, metadata.total_node)
+        node_path = os.path.join(root, rel)
+        try:
+            with open(node_path, "rb") as fp:
+                payload = fp.read()
+        except OSError as exc:
+            raise ValueError(
+                _CHECK_PREFIX
+                + f"failed to read node block {rel!r} under {root!r}: {exc.strerror or exc}"
+            ) from None
+        read_crc = zlib.crc32(payload) & 0xFFFFFFFF
+        if read_crc != metadata.crc32[index]:
+            failed = True
+            try:
+                os.replace(metadata_path, metadata_path + ".wrong_crc")
+            except OSError:
+                # qlat's qrename warns and continues when the source was
+                # already renamed by an earlier mismatching node.
+                pass
+    return failed
 
 class CompressedEigenSystemData:
     """Compressed-eigen archive handle; see the module docstring."""
@@ -884,8 +1063,7 @@ def eigen_system_repartition(new_size_node, path, path_new="") -> bool:
     similarly and renamed only after it is complete.\n
     qlat's helper is MPI-collective and its target node count must be at least
     the MPI rank count; this serial reference has no such constraint and no
-    rank or node-id check.  It also does not implement
-    ``check_compressed_eigen_vectors``.
+    rank or node-id check.
     """
     target_size_node = _validate_repartition_target(new_size_node)
     source = _trim_trailing_slashes(_validate_path(path, "eigen_system_repartition"))

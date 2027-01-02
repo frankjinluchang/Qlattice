@@ -1,5 +1,6 @@
 #include <qlat-utils/data-view.h>
 #include <qlat-utils/lat-data.h>
+#include <qlat-utils/mpi-auto.h>
 #include <qlat-utils/qar.h>
 #include <qlat-utils/qendian.h>
 #include <qlat-utils/utils-io.h>
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -43,6 +45,26 @@ namespace
 [[noreturn]] void raw_throw_value(const std::string& message)
 {
   throw std::invalid_argument("ValueError: " + message);
+}
+
+void raw_record_local_error(std::string& local_error,
+                            const std::string& message)
+{
+  if (local_error.empty()) {
+    local_error = message;
+  }
+}
+
+void raw_throw_collective_value(const std::string& local_error)
+// All ranks in the current collective must call this once, even when their
+// own local_error is empty.  A shard or receiver-selection rejection can be
+// visible only on the ranks that own the affected shard or receiver points;
+// agree on the error first so no rank enters a later collective by itself.
+{
+  const std::string message = mpi_auto_error(local_error);
+  if (not message.empty()) {
+    raw_throw_value(message);
+  }
 }
 
 // Host staging for the type-erased field handles.  File IO/archive helpers
@@ -599,6 +621,79 @@ void raw_field_read_geo_info(RawFieldFileInfo& info, const std::string& path)
   bcast(Vector<crc32_t>(&info.crc, 1));
 }
 
+static std::string raw_precision_name(const FieldPrecision precision)
+{
+  if (precision == FieldPrecision::Float) {
+    return "float";
+  }
+  if (precision == FieldPrecision::Double) {
+    return "double";
+  }
+  return "native";
+}
+
+static void raw_check_field_precision_metadata(const DataType target_dtype,
+                                               const FieldPrecision precision,
+                                               const Int stored_sizeof_m)
+// Validate the stored representation against the requested precision.
+//
+// Local field headers only record sizeof(M) and multiplicity (there is no
+// dtype or precision tag).  For an explicit precision the matching save
+// format is fixed:
+//   target word size 4: float keeps the target element size;
+//                       double converts every 4-byte word to an 8-byte RealD.
+//   target word size 8: double keeps the target element size;
+//                       float converts every 8-byte word to a 4-byte RealF.
+// For native loads a stored size smaller than the target element can never be
+// an old packed-multiplicity header (those are larger), so reject it instead
+// of silently shrinking/reinterpreting the payload.
+{
+  if (stored_sizeof_m <= 0) {
+    return;
+  }
+  const FieldElemTypeInfo target_info = field_elem_type_info(target_dtype);
+  const Int target_size = (Int)target_info.sizeof_m;
+  if (precision == FieldPrecision::Native) {
+    if (stored_sizeof_m < target_size) {
+      raw_throw_value(ssprintf(
+          "field_load: native file size mismatch for target dtype '%s': "
+          "sizeof(M)=%d is smaller than target element size %d (use the "
+          "matching explicit precision)",
+          target_info.name.c_str(), stored_sizeof_m, target_size));
+    }
+    return;
+  }
+  if (precision != FieldPrecision::Float and
+      precision != FieldPrecision::Double) {
+    return;
+  }
+  Int expected_sizeof_m = 0;
+  if (precision == FieldPrecision::Float) {
+    expected_sizeof_m = target_info.storage_word_size == 4 ? target_size : 4;
+  } else {
+    expected_sizeof_m = target_info.storage_word_size == 8 ? target_size : 8;
+  }
+  if (stored_sizeof_m != expected_sizeof_m) {
+    raw_throw_value(ssprintf(
+        "field_load: %s precision file size mismatch for target dtype '%s': "
+        "expected sizeof(M)=%d, found %d",
+        raw_precision_name(precision).c_str(), target_info.name.c_str(),
+        expected_sizeof_m, stored_sizeof_m));
+  }
+}
+
+static std::string raw_archive_precision_size_mismatch_message(
+    const FieldPrecision precision, const DataType read_dtype,
+    const Long payload_bytes, const Int sizeof_read)
+{
+  const FieldElemTypeInfo read_info = field_elem_type_info(read_dtype);
+  return ssprintf(
+      "field_load: %s precision file size mismatch: archive payload %ld bytes "
+      "is not divisible by sizeof(M)=%d for dtype '%s'",
+      raw_precision_name(precision).c_str(), (long)payload_bytes, sizeof_read,
+      read_info.name.c_str());
+}
+
 Long raw_field_serial_write(const Field& f, const std::string& path,
                             const Coordinate& new_size_node_)
 {
@@ -736,8 +831,10 @@ Long raw_field_write_local(const Field& f, const std::string& path,
   return file_size;
 }
 
-Long raw_field_read_local(Field& out, const std::string& path,
-                          const Coordinate& new_size_node_)
+static Long raw_field_read_local_checked(Field& out, const std::string& path,
+                                         const Coordinate& new_size_node_,
+                                         const DataType target_dtype,
+                                         const FieldPrecision precision)
 {
   if (does_file_exist_qar_sync_node(path + "/geo-info.txt")) {
     raw_throw_error(
@@ -752,6 +849,7 @@ Long raw_field_read_local(Field& out, const std::string& path,
   if (info.total_site == Coordinate() or info.multiplicity == 0) {
     return 0;
   }
+  raw_check_field_precision_metadata(target_dtype, precision, info.sizeof_m);
   const FieldElemTypeInfo target_info = field_elem_type_info(out.elem_type);
   get_incorrect_field_read_sizeof_M() = 0;
   Int target_mult = info.multiplicity;
@@ -799,6 +897,13 @@ Long raw_field_read_local(Field& out, const std::string& path,
   out.set_mem_type(out_mem_type);
   timer.flops += file_size;
   return file_size;
+}
+
+Long raw_field_read_local(Field& out, const std::string& path,
+                          const Coordinate& new_size_node_)
+{
+  return raw_field_read_local_checked(out, path, new_size_node_, out.elem_type,
+                                      FieldPrecision::Native);
 }
 
 static crc32_t raw_dist_crc32_of_bytes(const std::vector<char>& bytes)
@@ -957,7 +1062,9 @@ static std::string raw_dist_root_for_path(const std::string& path)
 
 static Long raw_field_dist_read(const std::string& path,
                                 const DataType read_dtype, Field& out,
-                                const Coordinate& expected_size_node)
+                                const Coordinate& expected_size_node,
+                                const DataType target_dtype,
+                                const FieldPrecision precision)
 {
   TIMER_VERBOSE_FLOPS("raw_field_dist_read");
   if (!does_file_exist_qar_sync_node(path + "/checkpoint")) {
@@ -985,6 +1092,7 @@ static Long raw_field_dist_read(const std::string& path,
   bcast(disk_sizeof_M);
   bcast(size_node);
   bcast(node_site);
+  raw_check_field_precision_metadata(target_dtype, precision, disk_sizeof_M);
   if (expected_size_node != Coordinate() and expected_size_node != size_node) {
     raw_throw_value(
         "field_load: new_size_node argument does not match the distributed "
@@ -1150,21 +1258,26 @@ Long raw_field_save_local(const Field& f, const std::string& path,
 }
 
 static Long raw_field_read_any(Field& tmp, const std::string& path,
-                               const Coordinate& new_size_node)
+                               const Coordinate& new_size_node,
+                               const DataType target_dtype,
+                               const FieldPrecision precision)
 {
   const std::string dist_root = raw_dist_root_for_path(path);
   if (!dist_root.empty()) {
     if (new_size_node != Coordinate()) {
-      return raw_field_dist_read(dist_root, tmp.elem_type, tmp, new_size_node);
+      return raw_field_dist_read(dist_root, tmp.elem_type, tmp, new_size_node,
+                                 target_dtype, precision);
     }
-    return raw_field_dist_read(dist_root, tmp.elem_type, tmp, Coordinate());
+    return raw_field_dist_read(dist_root, tmp.elem_type, tmp, Coordinate(),
+                               target_dtype, precision);
   }
   if (new_size_node != Coordinate()) {
     raw_throw_value(
         "field_load: new_size_node was given but the path is not a "
         "distributed/QAR field directory");
   }
-  return raw_field_read_local(tmp, path, new_size_node);
+  return raw_field_read_local_checked(tmp, path, new_size_node, target_dtype,
+                                      precision);
 }
 
 Long raw_field_load_local(Field& out, const std::string& path,
@@ -1185,7 +1298,8 @@ Long raw_field_load_local(Field& out, const std::string& path,
   }
   if (precision == FieldPrecision::Native) {
     Field tmp(out.elem_type);
-    const Long n = raw_field_read_any(tmp, path, new_size_node_);
+    const Long n =
+        raw_field_read_any(tmp, path, new_size_node_, out.elem_type, precision);
     if (n == 0) {
       return 0;
     }
@@ -1202,7 +1316,8 @@ Long raw_field_load_local(Field& out, const std::string& path,
   if (precision == FieldPrecision::Float) {
     if (info.storage_word_size == 4) {
       Field tmp(out.elem_type);
-      const Long n = raw_field_read_any(tmp, path, new_size_node_);
+      const Long n = raw_field_read_any(tmp, path, new_size_node_,
+                                        out.elem_type, precision);
       if (n == 0) {
         return 0;
       }
@@ -1212,7 +1327,8 @@ Long raw_field_load_local(Field& out, const std::string& path,
       return n;
     }
     Field raw(DataType::RealF);
-    const Long n = raw_field_read_any(raw, path, new_size_node_);
+    const Long n =
+        raw_field_read_any(raw, path, new_size_node_, out.elem_type, precision);
     if (n == 0) {
       return 0;
     }
@@ -1228,7 +1344,8 @@ Long raw_field_load_local(Field& out, const std::string& path,
   if (precision == FieldPrecision::Double) {
     if (info.storage_word_size == 8) {
       Field tmp(out.elem_type);
-      const Long n = raw_field_read_any(tmp, path, new_size_node_);
+      const Long n = raw_field_read_any(tmp, path, new_size_node_,
+                                        out.elem_type, precision);
       if (n == 0) {
         return 0;
       }
@@ -1238,7 +1355,8 @@ Long raw_field_load_local(Field& out, const std::string& path,
       return n;
     }
     Field raw(DataType::RealD);
-    const Long n = raw_field_read_any(raw, path, new_size_node_);
+    const Long n =
+        raw_field_read_any(raw, path, new_size_node_, out.elem_type, precision);
     if (n == 0) {
       return 0;
     }
@@ -1617,7 +1735,10 @@ Long raw_selected_field_save_local(const SelectedField& sf,
       fsels.push_back(fsel);
     }
   }
-  qassert(fsels.size() > 0);
+  // The serial file layout can have fewer shards than MPI ranks (for example
+  // a 4-shard serial layout on 8 ranks).  Ranks that own no target shard
+  // still participate in the shuffle and the collective metadata/CRC steps
+  // below, but have no shard payload to write or send.
   std::vector<SelectedField> sfs;
   raw_shuffle_selected_field(sfs, out, fsels, sp);
   qassert(fsels.size() == sfs.size());
@@ -1724,8 +1845,15 @@ Long raw_selected_field_load_local(SelectedField& out, const std::string& path,
   bool need_word_float = false;
   bool need_word_double = false;
   if (precision == FieldPrecision::Native) {
+    raw_check_field_precision_metadata(out.elem_type, precision, sizeof_M);
     if (sizeof_M != (Int)info.sizeof_m) {
-      qassert((read_mult * sizeof_M) % (Int)info.sizeof_m == 0);
+      if ((read_mult * sizeof_M) % (Int)info.sizeof_m != 0) {
+        raw_throw_value(ssprintf(
+            "field_load: native file size mismatch for target dtype '%s': "
+            "cannot rescale multiplicity %d from sizeof(M)=%d to element "
+            "size %d",
+            info.name.c_str(), read_mult, sizeof_M, (Int)info.sizeof_m));
+      }
       read_mult = (read_mult * sizeof_M) / (Int)info.sizeof_m;
     }
   } else if (precision == FieldPrecision::Float) {
@@ -1734,10 +1862,9 @@ Long raw_selected_field_load_local(SelectedField& out, const std::string& path,
           "field_load: precision conversion is not supported for '" +
           std::string(info.name) + "'");
     }
+    raw_check_field_precision_metadata(out.elem_type, precision, sizeof_M);
     if (info.storage_word_size == 4) {
-      if (sizeof_M != 4) {
-        raw_throw_value("field_load: float precision file size mismatch");
-      }
+      // Same-word-size target: the payload keeps full target elements.
     } else {
       read_dtype = DataType::RealF;
       read_mult = multiplicity;
@@ -1749,10 +1876,9 @@ Long raw_selected_field_load_local(SelectedField& out, const std::string& path,
           "field_load: precision conversion is not supported for '" +
           std::string(info.name) + "'");
     }
+    raw_check_field_precision_metadata(out.elem_type, precision, sizeof_M);
     if (info.storage_word_size == 8) {
-      if (sizeof_M != 8) {
-        raw_throw_value("field_load: double precision file size mismatch");
-      }
+      // Same-word-size target: the payload keeps full target elements.
     } else {
       read_dtype = DataType::RealD;
       read_mult = multiplicity;
@@ -1982,7 +2108,8 @@ Long raw_field_archive_save(const Field& f, ShuffledFieldsWriter& sfw,
 
 static Long raw_archive_read_field_shards(
     std::vector<Field>& fs, Coordinate& total_site, Int& multiplicity,
-    const DataType read_dtype, ShuffledFieldsReader& sfr, const std::string& fn)
+    const DataType read_dtype, ShuffledFieldsReader& sfr, const std::string& fn,
+    const FieldPrecision read_precision)
 {
   const size_t n = sfr.frs.size();
   std::vector<Coordinate> ts(n);
@@ -2030,6 +2157,7 @@ static Long raw_archive_read_field_shards(
     fs.emplace_back(read_dtype);
   }
   const Int sizeof_read = (Int)field_elem_type_info(read_dtype).sizeof_m;
+  std::string local_error;
   for (size_t i = 0; i < n; ++i) {
     if (counts[i] == 0) {
       fs[i] = Field(read_dtype);
@@ -2055,17 +2183,31 @@ static Long raw_archive_read_field_shards(
     const Long local_data_size = (Long)data.size();
     qassert(local_data_size % local_volume == 0);
     const Long site_data_size = local_data_size / local_volume;
-    qassert(site_data_size % sizeof_read == 0);
+    if (site_data_size % sizeof_read != 0) {
+      raw_record_local_error(
+          local_error,
+          raw_archive_precision_size_mismatch_message(
+              read_precision, read_dtype, site_data_size, sizeof_read));
+      break;
+    }
     const Int mult = (Int)(site_data_size / sizeof_read);
     if (multiplicity == 0) {
       multiplicity = mult;
     } else {
-      qassert(multiplicity == mult);
+      if (multiplicity != mult) {
+        raw_record_local_error(
+            local_error,
+            ssprintf("field_load: archive shards disagree on multiplicity "
+                     "(%d vs %d) for field '%s'",
+                     multiplicity, mult, fn.c_str()));
+        break;
+      }
     }
     Geometry geo;
     geo.init(geon, node_site);
     fs[i] = raw_field_from_bytes(geo, mult, read_dtype, data);
   }
+  raw_throw_collective_value(local_error);
   // A sparse selected-field record read as a full Field: shards with no
   // selected points carry no compressed payload and must become zero fields
   // with the same geometry/multiplicity (cf. set_field_info_from_fields).
@@ -2157,8 +2299,8 @@ Long raw_field_archive_load(Field& out, ShuffledFieldsReader& sfr,
   std::vector<Field> fs;
   Coordinate total_site;
   Int mult = 0;
-  const Long total_bytes =
-      raw_archive_read_field_shards(fs, total_site, mult, read_dtype, sfr, fn);
+  const Long total_bytes = raw_archive_read_field_shards(
+      fs, total_site, mult, read_dtype, sfr, fn, precision);
   if (total_bytes == 0) {
     return 0;
   }
@@ -2244,13 +2386,14 @@ static Long raw_archive_read_selected_shards(
     std::vector<SelectedField>& sfs, std::vector<FieldSelection>& fsels,
     std::vector<Field>& rank_shards, Coordinate& total_site, Int& mult,
     const DataType read_dtype, ShuffledFieldsReader& sfr, const std::string& fn,
-    const ShuffledBitSet* known_sbs)
+    const ShuffledBitSet* known_sbs, const FieldPrecision read_precision)
 {
   const size_t n = sfr.frs.size();
   std::vector<Coordinate> ts(n);
   std::vector<std::vector<char>> datas(n);
   std::vector<char> sparses(n, 0);
   std::vector<Long> counts(n, 0);
+  std::vector<char> empty_shards(n, 0);
   Long total_bytes = 0;
   Long zero_size_count = 0;
   const Int num_node = volume(sfr.new_size_node);
@@ -2299,6 +2442,7 @@ static Long raw_archive_read_selected_shards(
     fsels.emplace_back();
     rank_shards.emplace_back(read_dtype);
   }
+  std::string local_error;
   for (size_t i = 0; i < n; ++i) {
     if (counts[i] == 0) {
       continue;
@@ -2334,19 +2478,51 @@ static Long raw_archive_read_selected_shards(
         rank_shards[i] = rank_shard;
       } else {
         fsels[i] = known_sbs->fsels[i];
+        if (fsels[i].n_elems != 0) {
+          raw_record_local_error(local_error,
+                                 "field_load: selected field does not contain "
+                                 "receiver selection");
+          break;
+        }
       }
-      sfs[i] = SelectedField(read_dtype);
+      // This shard has no selected blocks.  The block size (multiplicity) is
+      // only known after all shards are read, so defer constructing its
+      // SelectedField until the multiplicity broadcast below.  Constructing
+      // it here with a defaulted SelectedField would erase its selection
+      // geometry/multiplicity, which the no-shuffle copy path would then
+      // install as the receiver field (empty selected shards would report a
+      // zero total_site and lose their trailing dimensions).
+      empty_shards[i] = 1;
       continue;
     }
     const Long sz_compressed = (Long)datas[i].size() - (Long)nbytes;
-    qassert(sz_compressed % bs.cN == 0);
+    if (sz_compressed % bs.cN != 0) {
+      raw_record_local_error(
+          local_error,
+          ssprintf("field_load: selected archive payload size %ld is not "
+                   "divisible by the %ld selected blocks for field '%s'",
+                   (long)sz_compressed, (long)bs.cN, fn.c_str()));
+      break;
+    }
     const Long sz_block = sz_compressed / bs.cN;
-    qassert(sz_block % sizeof_read == 0);
+    if (sz_block % sizeof_read != 0) {
+      raw_record_local_error(
+          local_error, raw_archive_precision_size_mismatch_message(
+                           read_precision, read_dtype, sz_block, sizeof_read));
+      break;
+    }
     const Int shard_mult = (Int)(sz_block / sizeof_read);
     if (mult == 0) {
       mult = shard_mult;
     } else {
-      qassert(mult == shard_mult);
+      if (mult != shard_mult) {
+        raw_record_local_error(
+            local_error,
+            ssprintf("field_load: selected archive shards disagree on block "
+                     "size (%d vs %d) for field '%s'",
+                     mult, shard_mult, fn.c_str()));
+        break;
+      }
     }
     const char* raw_data = datas[i].data() + nbytes;
     const Long block_bytes = sz_block;
@@ -2372,12 +2548,17 @@ static Long raw_archive_read_selected_shards(
         qassert(0 <= l && l < local_volume);
         const Long p = pos_of_local[l];
         if (p < 0) {
-          raw_throw_error(
-              "field_load: selected field does not contain "
-              "receiver selection");
+          raw_record_local_error(
+              local_error,
+              "field_load: selected field does not contain receiver "
+              "selection");
+          break;
         }
         memcpy((char*)v.data_mut + k * block_bytes, raw_data + p * block_bytes,
                block_bytes);
+      }
+      if (not local_error.empty()) {
+        break;
       }
       sfs[i] = s;
     } else {
@@ -2406,6 +2587,7 @@ static Long raw_archive_read_selected_shards(
       rank_shards[i] = rank_shard;
     }
   }
+  raw_throw_collective_value(local_error);
   if (0 != total_bytes) {
     total_site = f_bcast_any(total_site, total_site != Coordinate());
     // An empty sparse selection has a bitset-only payload (total_bytes > 0)
@@ -2413,7 +2595,31 @@ static Long raw_archive_read_selected_shards(
     // not assert in f_bcast_any on that collective no-op; the SelectedField
     // loader below handles mult == 0 explicitly.
     if (glb_any(mult != 0)) {
+      // Shards that disagree can live on different ranks.  Each rank only
+      // sees its own shards, so for a cross-rank disagreement mult is one
+      // nonzero value per rank and f_bcast_any would assert on conflict.
+      // Compare the nonzero block sizes collectively first and report the
+      // intended disagreement error on every rank.
+      const Int mult_for_min =
+          mult != 0 ? mult : std::numeric_limits<Int>::max();
+      const Int glb_mult_min = f_glb_min(mult_for_min);
+      const Int glb_mult_max = f_glb_max(mult);
+      if (glb_mult_min != glb_mult_max) {
+        raw_throw_value(ssprintf(
+            "field_load: selected archive shards disagree on block size "
+            "(%d vs %d) for field '%s'",
+            (int)glb_mult_min, (int)glb_mult_max, fn.c_str()));
+      }
       mult = f_bcast_any(mult, mult != 0);
+      for (size_t i = 0; i < n; ++i) {
+        if (not empty_shards[i]) {
+          continue;
+        }
+        qassert(fsels[i].f_rank.initialized);
+        SelectedField s(fsels[i], mult, read_dtype);
+        s.set_mem_type(MemType::Cpu);
+        sfs[i] = s;
+      }
     }
   }
   return total_bytes;
@@ -2482,7 +2688,7 @@ Long raw_selected_field_archive_load(SelectedField& out,
   Int mult = 0;
   const Long total_bytes = raw_archive_read_selected_shards(
       sfs, fsels, rank_shards, total_site, mult, read_dtype, sfr, fn,
-      known_sbs_ptr);
+      known_sbs_ptr, precision);
   if (total_bytes == 0) {
     return 0;
   }

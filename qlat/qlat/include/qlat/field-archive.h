@@ -486,7 +486,7 @@ std::vector<FieldsSegmentInfo> collect_fields_offsets(
 bool populate_fields_offsets(ShuffledFieldsReader& sfr, const std::string& fn,
                              const std::vector<FieldsSegmentInfo>& offsets);
 
-void load_all_fields_index(
+bool load_all_fields_index(
     std::vector<std::string>& fn_list,
     std::vector<std::vector<FieldsSegmentInfo>>& all_offsets_list,
     QarFile& qar_index);

@@ -106,7 +106,11 @@ returns `0` (`qlat/qlat/lib/field-raw-io.cpp:739-809`).
   `Coordinate` (`qlat/qlat/lib/field-meta.cpp:25-30`). Unsupported dtypes raise
   `ValueError`. A word-width conversion requires a local field geometry.
   The file does not record whether a precision conversion was used; the
-  reader must be called with the matching `precision`.
+  reader must be called with the matching `precision`. Detectable explicit
+  mismatches raise `ValueError` (`"precision file size mismatch"`), and native
+  loads reject precision-narrowed layouts (`"native file size mismatch"`); some
+  layouts remain intrinsically indistinguishable, as listed under
+  [Known limitations](../formats.md#known-limitations).
 
 ## Checksums and load rules
 
@@ -122,7 +126,10 @@ returns `0` (`qlat/qlat/lib/field-raw-io.cpp:739-809`).
   `multiplicity * header_sizeof_M / target_sizeof_M`; the division must be
   exact (otherwise the read fails), and a warning is emitted
   (`qlat/qlat/lib/field-raw-io.cpp:739-809`). The payload size must then match
-  the geometry and target multiplicity.
+  the geometry and target multiplicity. Native loads reject stored layouts
+  narrower than the target element size, while the legacy larger-header
+  multiplicity rescaling is preserved; see
+  [Known limitations](../formats.md#known-limitations).
 - A payload shorter than required is rejected. A checksum mismatch is not
   silently ignored.
 

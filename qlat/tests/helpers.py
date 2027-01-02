@@ -235,7 +235,11 @@ def collective_tmp_dir():
     return q.get_comm().bcast(path, root=0)
 
 def remove_tmp_dir(path):
-    """Remove a directory made by :func:`collective_tmp_dir` on rank 0."""
+    """Remove a directory made by :func:`collective_tmp_dir` on rank 0.\n
+    Every rank must finish using the directory before rank 0 removes it, so
+    the cleanup is collectively synchronized.\n
+    """
+    q.get_comm().Barrier()
     if q.get_id_node() != 0:
         return
     shutil.rmtree(path, ignore_errors=True)

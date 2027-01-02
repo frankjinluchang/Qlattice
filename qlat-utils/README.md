@@ -51,15 +51,21 @@ install it first (above).
 
 ## Tests
 
-The tests are a standard-library `unittest` suite in `tests/` (13 modules, **708
-tests**).  They are part of the source tree and of the sdist but are **not**
+The tests are a standard-library `unittest` suite in `tests/` (**27 modules,
+740 tests**).  They are part of the source tree and of the sdist but are **not**
 installed with the package, so the suite always runs against the *installed*
 `qlat_utils`.  Two runners run the same tests; only the speed differs.
 
-All 708 tests run by default: there are no expected failures, no skipped tests
+All 740 tests run by default: there are no expected failures, no skipped tests
 and no opt-in slow-test gate.  The formerly slow cases — the multi-chunk
 `LatData` encoding round trip and the randomized-jackknife convergence stress
 test (now 4096 resamples, deterministic) — are part of the default suite.
+`test_qar_integrity.py` (29 tests / 20 subtests) covers multi-volume QAR
+rotation, index validation and scan fallback, gap-proof cleanup, the legacy
+oversized-first shape, and CRC payload checks.  `test_packaging.py` (17 tests)
+includes the AST guard `test_no_skip_mechanisms_are_used`, which rejects
+skip/xfail mechanisms across the whole suite, so every test executes and
+asserts.
 
 **pytest (the canonical runner; serial by default, xdist opt-in).**  The runner
 settings live in `[tool.pytest.ini_options]` of `pyproject.toml`, so the plain
@@ -89,9 +95,8 @@ A runtime install (`pip install .`) still pulls in `numpy`, `psutil` and
   (`qu.cache`, `clear_all_caches`) and runs the `tests/_path_guard.py` import
   guard once per interpreter, so a file's tests must share one interpreter.  Do
   not switch to `--dist load` or `loadscope` without re-checking those hooks.
-- `--maxprocesses=4` caps the worker count when xdist is used; the suite is
-  small (~1.6 s of test time serially), so serial is the default and parallel
-  workers only add startup cost here.
+- `--maxprocesses=4` caps the worker count when xdist is used; serial is the
+  default.
 - Without pytest-xdist the default invocation still stops with `Missing required
   plugins: pytest-xdist` (the `-n`/`--dist` options come from xdist).  The Nix
   environments include it; for a pip install without the test extra, pass
@@ -121,28 +126,13 @@ would be a build cycle (`qlat` depends on `qlat_utils`).
 
 | Invocation | Result |
 |---|---|
-| `pytest` (default, serial) | **708 passed + 757 subtests passed (0 skipped, 0 xfailed)** |
-| `pytest -n auto` (4 workers, loadfile) | **708 passed + 757 subtests passed (0 skipped, 0 xfailed)** |
-| `unittest discover` | **708 run, OK (skipped=0)** |
-| `python3 -O -m pytest` | **694 passed + 14 skipped** |
+| Nix install check | **740 passed + 3378 subtests (0 skipped, 0 xfailed)** in **11.44 s** |
+| Direct checkout `pytest` | **740 passed + 3378 subtests (0 skipped, 0 xfailed)** in **11.92 s**, the same counts as the Nix check |
+| `pytest -n auto` (4 workers, loadfile) | same suite and counts; opt-in parallel execution |
+| `unittest discover` | same suite on the standard library |
 
-All 708 tests run by default; there are no expected failures or slow-test skips.
-Under `-O`, `qlat_utils` validates several arguments with a bare `assert`,
-which `-O` strips, so the 14 input-validation tests skip themselves rather than
-fail (`unittest discover -O` gives the same 14 skips).
-
-**Timings** (wall clock including interpreter startup, measured in the rebuilt
-Nix environment, where pytest and pytest-xdist are installed):
-
-| Invocation | Wall time |
-|---|---|
-| `pytest` (default, serial) | **~2.62 s** |
-| `pytest -n auto` (4 workers, loadfile) | **~3.68 s** |
-| `unittest discover` | **~0.70 s** |
-
-pytest reports ~1.59 s of test time in the default serial run and ~2.63 s with
-xdist; unittest ~0.5 s.  The suite is small enough that xdist worker startup
-makes the opt-in `-n auto` run slower here, so serial is the default.
+All 740 tests execute; no skip or xfail mechanism is permitted by the AST
+guard.
 
 | File | Tests | Contents |
 |---|---|---|
@@ -150,22 +140,38 @@ makes the opt-in `-n auto` run slower here, so serial is the default.
 | `tests/helpers.py` | — | shared deterministic helpers (`QlatUtilsTestCase`, array/field factories, the `DEBUG_ASSERTS` gate) |
 | `tests/conftest.py` | — | re-applies the import guard for pytest, which re-inserts the package root itself |
 | `tests/_path_guard.py` | — | strips unbuilt source trees from `sys.path` and binds the installed package; entries are compared in canonical (realpath) form, the sweep is idempotent per interpreter, and the module purge is symlink-aware |
+| `tests/data/` | — | read-only test fixtures (not a test module) |
 | `tests/test_cache.py` | 38 | `LRUCache`, the `cache_call` decorator and the `cache` tree |
+| `tests/test_cli.py` | 1 | CLI regression |
 | `tests/test_coordinate.py` | 62 | `Coordinate`, `CoordinateD` and the free integer-coordinate helpers |
-| `tests/test_data.py` | 70 | the pure-Python analysis helpers |
-| `tests/test_import.py` | 23 | import smoke tests: the public surface resolves and comes from an installable tree |
-| `tests/test_jackknife.py` | 55 | the jackknife API (`g_mk_jk` / `g_jk_avg_err` / ..., including the 4096-resample deterministic stress test) |
+| `tests/test_data.py` | 65 | the pure-Python analysis helpers |
+| `tests/test_data_view_cpp.py` | 1 | `DataView` C++ public-field/constructor and tagged-error taxonomy harness |
+| `tests/test_get_data_const.py` | 3 | read-only `get_data_const`/`ConstVector` C++ contract and static guards |
+| `tests/test_import.py` | 24 | import smoke tests: the public surface resolves and comes from an installable tree |
+| `tests/test_io_format_freeze.py` | 3 | frozen on-disk format compatibility checks |
+| `tests/test_jackknife.py` | 55 | the jackknife API (including the 4096-resample deterministic stress test) |
 | `tests/test_json.py` | 38 | the tagged-object JSON codec |
-| `tests/test_lat_data.py` | 104 | `LatData` and its typed variants (includes the multi-chunk `LatData` encoding round trip and the RealD-only operator/display block) |
-| `tests/test_lat_data_variants.py` | 64 | the shared API across all four `LatData*` variants: per-class defaults, type rules, complex-integer rejection, loaders and pickle |
+| `tests/test_lat_data.py` | 74 | `LatData` and its typed variants (`view_count` guards, multi-chunk encoding, operator/display block) |
+| `tests/test_lat_data_compat.py` | 26 | LatData compatibility checks, including the source-scan `test_cpp_concrete_latdata_structs_are_fully_removed` (958 subtests) |
+| `tests/test_lat_data_preflight.py` | 4 | LatData Cython preflight tests; the two static-guard methods contribute 29 and 16 subtests, and the three source-tree-only external-source checks now live in `repo-tests/test_latdata_external_source_guards.py` (3 tests / 11 subtests), so direct and Nix counts match |
+| `tests/test_lat_data_serialization.py` | 39 | LatData serialization round trips |
 | `tests/test_mat.py` | 57 | the matrix types and kernels of the compiled `mat` extension |
-| `tests/test_packaging.py` | 16 | every installed module is listed in `meson.build`, and `tests/` is not installed |
-| `tests/test_qar.py` | 44 | the QAR chunked file format and the file/directory helpers |
+| `tests/test_memtype_both.py` | 8 | `MemType::Both` C++ public-API contract (`test_memtype_both.cpp`) |
+| `tests/test_memtype_parser.py` | 4 | `MemType` parser helpers and enum surface |
+| `tests/test_mpi_auto_error.py` | 3 | `mpi_auto_error` Python tests |
+| `tests/test_mpi_auto_error_cpp.py` | 1 | `mpi_auto_error` C++ contract |
+| `tests/test_packaging.py` | 17 | installed-module/meson lists, test-directory exclusion, and the no-skip AST guard |
+| `tests/test_precision_alias_removal.py` | 4 | removed precision-alias guards |
+| `tests/test_qar.py` | 45 | the QAR chunked file format and the file/directory helpers |
+| `tests/test_qar_integrity.py` | 29 | multi-volume QAR, rotation boundaries, index validation/scan fallback, gap-proof cleanup, volume failures, payload CRC checks |
 | `tests/test_rng.py` | 64 | `RngState` against the C++ vectors, the split tree, data signatures |
+| `tests/test_show_crc32.py` | 1 | CRC-32 display helper regression |
 | `tests/test_utils.py` | 73 | general utilities, `utils_io` and the pure parts of `timer` |
+| `tests/test_vector_cpp.py` | 1 | `Vector` as-const C++ contract |
 
-The 13 enumerable modules hold 708 tests; the four support files above hold
-none of their own.
+The 27 enumerable modules hold 740 tests; the support files above hold none of
+their own.  C++ harnesses live beside their Python modules (for example
+`test_memtype_both.cpp` and `test_data_view_error_taxonomy.cpp`).
 
 The nix derivation runs the same suite as an install check with
 `pytestCheckHook` + pytest + pytest-xdist (so a pytest-only collection failure
@@ -174,7 +180,12 @@ build.  The check is enabled only for working-tree sources
 (`doCheck = builtins.isPath qlat-src.qlat-utils`): the
 `-pypi` variants build from released sdists that carry no `tests/`, where
 pytest would exit 5 ("no tests ran") and fail the build.
-`./scripts/qlat-utils-tests.sh` runs the suite in the `./scripts` flow.
+`./scripts/qlat-utils-tests.sh` runs the suite in the `./scripts` flow.  The Nix
+install check and the direct checkout both report **740 passed, 3378 subtests**
+(0 skipped, 0 xfailed).  The three external-source guards now live in
+`repo-tests/test_latdata_external_source_guards.py` (3 tests / 11 subtests),
+which `nixpkgs/qlat-repo-tests.nix` auto-discovers; the repo-tests suite reports
+**10 passed, 13 subtests** in 7.95 s.
 
 ## Documentation
 

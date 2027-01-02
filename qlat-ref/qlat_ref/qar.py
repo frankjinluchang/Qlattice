@@ -1,8 +1,8 @@
 """Public QAR archive and index IO for :mod:`qlat_ref`.\n
 This module implements the QAR container format documented in
 ``docs/qlat-utils/formats/qar.md`` using only the Python standard library.
-It does not import ``qlat``/``qlat_utils`` and it is independent of the private
-QAR helpers in :mod:`qlat_ref.field_io`.\n
+It does not import ``qlat``/``qlat_utils``; the higher-level
+:mod:`qlat_ref.field_io` layer imports this module.\n
 Format summary
 --------------
 A single QAR volume starts with the exact QAR format line (including the two
@@ -59,9 +59,11 @@ Supported subset and deliberate limitations
   size plus the new payload length would exceed the configured maximum.  The
   check follows ``qlat_utils``: header overhead already in the volume counts,
   a segment is never split, and a single oversized segment can make its volume
-  larger than the limit.  Unlike ``qlat_utils``, the writer never rotates away
-  from an empty first volume; an oversized first segment stays on the base
-  file, so its generated index remains readable by ``qlat_utils`` itself.
+  larger than the limit.  Both ``qlat_utils`` and ``qlat_ref`` now keep an
+  oversized first segment on the non-empty base file, so their generated
+  indexes begin at volume 0; the historical ``qlat_utils`` shape with a
+  header-only base, the segment in ``.v1`` and an index beginning at volume 1
+  remains readable.
 * Volumes are discovered by name as ``<path>``, ``<path>.v1``, ``<path>.v2``,
   ... and must be contiguous.  A gap is reported instead of silently ignoring
   the higher volumes.
@@ -991,6 +993,7 @@ def build_qar_index(volumes: object) -> bytes:
 
 def _describe_index_mismatch(entry: QarIndexEntry, info: QarSegmentInfo) -> str:
     fields = (
+        ("entry", entry.entry, info.entry),
         ("offset", entry.offset, info.offset),
         ("offset_name", entry.offset_name, info.offset_name),
         ("offset_info", entry.offset_info, info.offset_info),

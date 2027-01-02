@@ -7,24 +7,21 @@ spacetime dimension, always 4, and it does not depend on the lattice size) and
 NumPy buffer, so ``np.asarray`` and ``len`` are part of the public contract and
 are pinned here.\n
 The comparison against :mod:`qlat_ref` lives in the ``TestCoordinateParity``
-class and is skipped when the test-only ``qlat_ref`` dependency is absent.
+class and requires the test-only ``qlat_ref`` dependency; a missing
+``qlat_ref`` fails the run instead of skipping the class.
 """
 
 import copy
 import unittest
 
 import numpy as np
+import qlat_ref as qr
 import qlat_utils as qu
 from tests.helpers import (
-    _NO_REF_REASON,
     DEBUG_ASSERTS,
-    HAS_REF,
     TOTAL_SITE,
     QlatUtilsTestCase,
 )
-
-if HAS_REF:
-    import qlat_ref as qr
 
 Coordinate = qu.Coordinate
 CoordinateD = qu.CoordinateD
@@ -451,7 +448,6 @@ class TestCoordinateD(QlatUtilsTestCase):
 
 ### -------------------------------------------------------------------
 
-@unittest.skipUnless(HAS_REF, _NO_REF_REASON)
 class TestCoordinateParity(QlatUtilsTestCase):
     """``Coordinate``/``CoordinateD`` against the pure-NumPy ``qlat_ref``."""
 

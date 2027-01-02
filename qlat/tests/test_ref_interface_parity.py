@@ -49,6 +49,7 @@ from .helpers import qr
 # same string everywhere, and the mapping exists so a future rename is one line.
 SHARED_FUNCTIONS = {
     "CompressedEigenSystemData": "CompressedEigenSystemData",
+    "check_compressed_eigen_vectors": "check_compressed_eigen_vectors",
     "eigen_system_repartition": "eigen_system_repartition",
     "fields_build_index": "fields_build_index",
     "fields_has_duplicates": "fields_has_duplicates",

@@ -48,6 +48,7 @@ import qlat_ref as qr
 SHARED_FUNCTIONS = {
     "DataType": "DataType",
     "CompressedEigenSystemData": "CompressedEigenSystemData",
+    "check_compressed_eigen_vectors": "check_compressed_eigen_vectors",
     "eigen_system_repartition": "eigen_system_repartition",
     "Field": "Field",
     "FieldSelection": "FieldSelection",

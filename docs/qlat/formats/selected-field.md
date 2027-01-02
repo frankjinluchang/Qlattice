@@ -135,8 +135,14 @@ because no multiplicity can be recovered; the full policy is in
   (`qlat/qlat/lib/field-raw-io.cpp:1795-1820`).
 - For a native-precision read, if the header `sizeof(M)` differs from the
   target element size, the reader scales multiplicity by
-  `header_sizeof_M / target_sizeof_M`; it must divide exactly. A wrong
-  float/double file size for the requested precision is also rejected.
+  `header_sizeof_M / target_sizeof_M`; it must divide exactly. Native loads
+  reject stored layouts narrower than the target element size with
+  `ValueError` (`"native file size mismatch"`), while legacy larger-header
+  multiplicity rescaling is preserved. Explicit `precision="float"`/`"double"`
+  loads reject a detectable wrong file size with `ValueError` (`"precision
+  file size mismatch"`). Some size collisions remain intrinsically
+  indistinguishable without a tag; see
+  [Known limitations](../formats.md#known-limitations).
 - A file that is too short for the computed selected payload is rejected as
   truncated. A header with unset geometry or zero multiplicity yields a
   zero-byte load result (`qlat/qlat/lib/field-raw-io.cpp:1692-1718`).

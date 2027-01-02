@@ -343,8 +343,24 @@ PointsSelection load_points_selection_info(const std::string& path)
 {
   TIMER_VERBOSE("load_points_selection_info");
   PointsSelection psel;
+  std::string error;
   if (0 == get_id_node()) {
-    psel = load_points_selection(path);
+    try {
+      psel = load_points_selection(path);
+    } catch (const std::invalid_argument& e) {
+      error = e.what();
+    } catch (const std::exception& e) {
+      error = e.what();
+    } catch (...) {
+      error = "unknown error while loading points selection.";
+    }
+  }
+  error = mpi_auto_error(error);
+  if (not error.empty()) {
+    if (error.rfind("ValueError: ", 0) == 0) {
+      throw std::invalid_argument(error);
+    }
+    throw std::runtime_error(error);
   }
   bcast(psel);
   return psel;

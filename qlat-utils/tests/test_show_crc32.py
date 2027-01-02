@@ -62,12 +62,17 @@ class TestShowCrc32CppContract(unittest.TestCase):
     def test_read_crc32_cpp_contract(self):
         self.assertTrue(os.path.isfile(CPP_SOURCE), CPP_SOURCE)
         compiler = find_cxx()
-        if compiler is None:
-            self.skipTest("no C++ compiler available for the read_crc32 test")
+        self.assertIsNotNone(
+            compiler,
+            "a C++ compiler (g++/c++/clang++ or CXX) is required for the"
+            " read_crc32 test",
+        )
         include_dir = find_include_dir()
         header = os.path.join(include_dir, "qlat-utils", "show.h")
-        if not os.path.isfile(header):
-            self.skipTest(f"qlat-utils C++ headers not available at {header}")
+        self.assertTrue(
+            os.path.isfile(header),
+            f"qlat-utils C++ headers are required at {header}",
+        )
         with tempfile.TemporaryDirectory(prefix="qlat-utils-show-crc32-") as tmpdir:
             executable = os.path.join(tmpdir, "show-crc32")
             compile_command = compiler + [

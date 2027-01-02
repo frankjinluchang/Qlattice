@@ -9,6 +9,7 @@ import only :mod:`qlat_ref.compressed_eigen` and the standard library, never
 
 import os
 import shutil
+import struct
 import tempfile
 import unittest
 import zlib
@@ -20,6 +21,7 @@ from qlat_ref import compressed_eigen
 from qlat_ref.base import Coordinate
 from qlat_ref.compressed_eigen import (
     CompressedEigenSystemData,
+    check_compressed_eigen_vectors,
     eigen_system_repartition,
 )
 
@@ -786,6 +788,273 @@ class TestNodeFilesAndLoadOrdering(_CompressedEigenCase):
         with self.assertRaisesRegex(ValueError, "not initialized"):
             fresh.save(self.tmp / "not-created")
         self.assertFalse((self.tmp / "not-created").exists())
+
+class TestCheckCompressedEigenVectors(_CompressedEigenCase):
+    def test_root_export_and_module_all(self):
+        self.assertIs(
+            qlat_ref.check_compressed_eigen_vectors, check_compressed_eigen_vectors
+        )
+        self.assertIn("check_compressed_eigen_vectors", compressed_eigen.__all__)
+        self.assertIn("check_compressed_eigen_vectors", qlat_ref.__all__)
+
+    def test_valid_archives_and_eigen_values_are_not_checked(self):
+        for name in ("minimal", "multi", "legacy-no-gs"):
+            with self.subTest(fixture=name):
+                root = self.copy_fixture(name, "check-valid-" + name)
+                before = read_tree(root)
+                self.assertIs(check_compressed_eigen_vectors(root), False)
+                self.assertEqual(read_tree(root), before)
+        root = self.copy_fixture("minimal", "check-no-eigen-values")
+        (root / "eigen-values.txt").unlink()
+        before = read_tree(root)
+        self.assertIs(check_compressed_eigen_vectors(root), False)
+        self.assertEqual(read_tree(root), before)
+        (root / "eigen-values.txt").write_bytes(b"not an eigen-values file\n")
+        before = read_tree(root)
+        self.assertIs(check_compressed_eigen_vectors(root), False)
+        self.assertEqual(read_tree(root), before)
+
+    @staticmethod
+    def _flip_node_bytes(path):
+        data = bytearray(path.read_bytes())
+        data[0] ^= 0xFF
+        path.write_bytes(bytes(data))
+
+    def test_crc_mismatch_renames_metadata_and_returns_true(self):
+        cases = (
+            ("minimal-node0", "minimal", ("00/0000000000.compressed",)),
+            ("multi-node1", "multi", ("01/0000000001.compressed",)),
+            (
+                "multi-all-nodes",
+                "multi",
+                ("00/0000000000.compressed", "01/0000000001.compressed"),
+            ),
+        )
+        repeated_root = None
+        for label, name, rels in cases:
+            with self.subTest(case=label):
+                root = self.mutated_fixture(
+                    lambda root, rels=rels: [
+                        self._flip_node_bytes(root / rel) for rel in rels
+                    ],
+                    name=name,
+                )
+                metadata_before = (root / "metadata.txt").read_bytes()
+                node_before = {rel: (root / rel).read_bytes() for rel in rels}
+                self.assertIs(check_compressed_eigen_vectors(root), True)
+                self.assertFalse((root / "metadata.txt").exists())
+                wrong_crc = root / "metadata.txt.wrong_crc"
+                self.assertTrue(wrong_crc.is_file())
+                self.assertEqual(wrong_crc.read_bytes(), metadata_before)
+                for rel, data in node_before.items():
+                    self.assertEqual((root / rel).read_bytes(), data)
+                if label == "minimal-node0":
+                    repeated_root = root
+        with self.assertRaisesRegex(ValueError, "malformed compressed-eigen metadata"):
+            check_compressed_eigen_vectors(repeated_root)
+
+    def test_wrong_node_size_is_reported_as_a_crc_mismatch(self):
+        def truncate(root):
+            path = root / "00" / "0000000000.compressed"
+            path.write_bytes(path.read_bytes()[:-1])
+        #
+        root = self.mutated_fixture(truncate)
+        metadata_before = (root / "metadata.txt").read_bytes()
+        self.assertIs(check_compressed_eigen_vectors(root), True)
+        self.assertEqual(
+            (root / "metadata.txt.wrong_crc").read_bytes(), metadata_before
+        )
+        self.assertFalse((root / "metadata.txt").exists())
+
+    def test_missing_or_corrupt_metadata_and_missing_node_raise(self):
+        cases = (
+            (
+                "missing-metadata",
+                lambda root: (root / "metadata.txt").unlink(),
+                "malformed compressed-eigen metadata",
+            ),
+            (
+                "malformed-metadata",
+                lambda root: (root / "metadata.txt").write_bytes(b"garbage\n"),
+                "malformed compressed-eigen metadata",
+            ),
+            (
+                "missing-node",
+                lambda root: (root / "00" / "0000000000.compressed").unlink(),
+                "failed to read node block",
+            ),
+        )
+        for label, mutate, pattern in cases:
+            with self.subTest(case=label):
+                root = self.mutated_fixture(mutate)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    check_compressed_eigen_vectors(root)
+
+    def test_path_forms_geon_info_and_invalid_paths(self):
+        root = self.copy_fixture("minimal", "check-path-forms")
+        before = read_tree(root)
+        for label, path in (
+            ("str", str(root)),
+            ("pathlike", root),
+            ("bytes", os.fsencode(str(root))),
+            ("trailing-slash", str(root) + "/"),
+            ("geon-info", str(root) + "/geon-info.txt"),
+        ):
+            with self.subTest(path=label):
+                self.assertIs(check_compressed_eigen_vectors(path), False)
+        self.assertEqual(read_tree(root), before)
+        for label, value, expected in (
+            ("none", None, TypeError),
+            ("int", 17, TypeError),
+            ("list", ["x"], TypeError),
+            ("empty-str", "", ValueError),
+            ("empty-bytes", b"", ValueError),
+            ("nul-str", "bad\x00path", ValueError),
+            ("nul-bytes", b"bad\x00path", ValueError),
+        ):
+            with self.subTest(invalid=label), self.assertRaises(expected):
+                check_compressed_eigen_vectors(value)
+
+class TestFP16ReferencePath(_CompressedEigenCase):
+    def test_fp16_group_decode_encode_and_inverse_map(self):
+        samples = (0, 1, 32768, 65535)
+        data = struct.pack("<5H", 32767, *samples)
+        values = compressed_eigen._read_floats_fp16(data, 4, 4)
+        self.assertEqual(
+            values,
+            [
+                -1.0 + 1.0 / 65536,
+                -1.0 + 3.0 / 65536,
+                1.0 / 65536,
+                1.0 - 1.0 / 65536,
+            ],
+        )
+        self.assertEqual(compressed_eigen._encode_fp16_group(values, 32767), data)
+        for exponent in (32766, 32768):
+            with self.subTest(exponent=exponent):
+                group = struct.pack("<5H", exponent, *samples)
+                decoded = compressed_eigen._read_floats_fp16(group, 4, 4)
+                self.assertEqual(
+                    compressed_eigen._encode_fp16_group(decoded, exponent), group
+                )
+        with self.assertRaisesRegex(ValueError, "does not match expected"):
+            compressed_eigen._read_floats_fp16(b"\x00", 1, 2)
+        with self.assertRaisesRegex(ValueError, "not divisible"):
+            compressed_eigen._read_floats_fp16(b"\x00\x00", 1, 2)
+        with self.assertRaisesRegex(ValueError, "finite FP16"):
+            compressed_eigen._encode_fp16_group([0.0], 65535)
+        with self.assertRaisesRegex(ValueError, "representable"):
+            compressed_eigen._encode_fp16_group([2.0], 32767)
+
+    def _build_all_fp16_archive(self, root):
+        """Build a valid two-node/two-block archive with only FP16 vectors."""
+        basis_size_fp16 = compressed_eigen._fp16_size(2 * 8 * 1 * 12, 24)
+        coef_size_fp16 = compressed_eigen._fp16_size(2 * 1, 2)
+        self.assertEqual(basis_size_fp16, 400)
+        self.assertEqual(coef_size_fp16, 6)
+        basis_parts = {}
+        coef_parts = {}
+        payloads = []
+        for node_index in range(2):
+            node_bases = []
+            node_coefs = []
+            for block_index in range(2):
+                groups = []
+                for group_index in range(8):
+                    samples = [
+                        ((j + node_index + block_index + group_index) % 17 - 8) / 16.0
+                        for j in range(24)
+                    ]
+                    groups.append(compressed_eigen._encode_fp16_group(samples, 32767))
+                basis = b"".join(groups)
+                value_sets = (
+                    (-0.5, 0.5),
+                    (0.25, -0.25),
+                    (0.125, 0.75),
+                    (-0.75, -0.125),
+                )
+                coef = compressed_eigen._encode_fp16_group(
+                    value_sets[node_index * 2 + block_index], 32767
+                )
+                self.assertEqual(len(basis), basis_size_fp16)
+                self.assertEqual(len(coef), coef_size_fp16)
+                basis_parts[(node_index, block_index)] = basis
+                coef_parts[(node_index, block_index)] = coef
+                node_bases.append(basis)
+                node_coefs.append(coef)
+            payload = b"".join(node_bases) + b"".join(node_coefs)
+            self.assertEqual(len(payload), 812)
+            payloads.append(payload)
+        lines = [
+            "s[0] = 4\n",
+            "s[1] = 2\n",
+            "s[2] = 2\n",
+            "s[3] = 2\n",
+            "s[4] = 1\n",
+            "b[0] = 2\n",
+            "b[1] = 2\n",
+            "b[2] = 2\n",
+            "b[3] = 2\n",
+            "b[4] = 1\n",
+            "nb[0] = 2\n",
+            "nb[1] = 1\n",
+            "nb[2] = 1\n",
+            "nb[3] = 1\n",
+            "nb[4] = 1\n",
+            "neig = 1\n",
+            "nkeep = 1\n",
+            "nkeep_single = 0\n",
+            "blocks = 2\n",
+            "FP16_COEF_EXP_SHARE_FLOATS = 2\n",
+        ]
+        for idx, payload in enumerate(payloads):
+            lines.append("crc32[%d] = %08X\n" % (idx, zlib.crc32(payload) & 0xFFFFFFFF))
+        for i, value in enumerate((4, 2, 2, 4)):
+            lines.append("gs[%d] = %d\n" % (i, value))
+        lines.append("gs[4] = 1\n")
+        write_bytes(root / "metadata.txt", "".join(lines).encode("ascii"))
+        write_bytes(root / "eigen-values.txt", b"1\n1.00000000000000000000E+00\n")
+        for idx, payload in enumerate(payloads):
+            write_bytes(root / ("%02d" % idx) / ("%010d.compressed" % idx), payload)
+        return basis_parts, coef_parts
+
+    def test_all_fp16_coefficient_archive_round_trip_and_repartition(self):
+        root = self.tmp / "fp16-source"
+        root.mkdir()
+        basis_parts, coef_parts = self._build_all_fp16_archive(root)
+        obj = CompressedEigenSystemData().load(root)
+        self.assertEqual(obj.node_site, (4, 2, 2, 2))
+        self.assertEqual(obj.node_block, (2, 1, 1, 1))
+        self.assertEqual(obj.blocks, 2)
+        self.assertEqual(obj.nkeep, 1)
+        self.assertEqual(obj.nkeep_single, 0)
+        self.assertEqual(obj.nkeep_fp16, 1)
+        self.assertEqual(obj.fp16_coef_exp_share_floats, 2)
+        self.assertEqual(obj.total_node, 2)
+        out = self.tmp / "fp16-save"
+        obj.save(out)
+        self.assertEqual(read_tree(out), read_tree(root))
+        target = self.tmp / "fp16-target"
+        self.assertFalse(eigen_system_repartition((1, 1, 1, 1), root, target))
+        target_obj = CompressedEigenSystemData().load(target)
+        self.assertEqual(target_obj.node_site, (4, 2, 2, 4))
+        self.assertEqual(target_obj.block_site, (2, 2, 2, 2))
+        self.assertEqual(target_obj.node_block, (2, 1, 1, 2))
+        self.assertEqual(target_obj.blocks, 4)
+        self.assertEqual(target_obj.nkeep_single, 0)
+        self.assertEqual(target_obj.nkeep_fp16, 1)
+        self.assertEqual(target_obj.total_node, 1)
+        payload = (target / "00" / "0000000000.compressed").read_bytes()
+        blocks = [(0, 0), (0, 1), (1, 0), (1, 1)]
+        expected = b"".join(basis_parts[key] for key in blocks) + b"".join(
+            coef_parts[key] for key in blocks
+        )
+        self.assertEqual(payload, expected)
+        self.assertEqual(len(payload), 1624)
+        self.assertEqual(target_obj.crc32, (zlib.crc32(payload) & 0xFFFFFFFF,))
+        target_out = self.tmp / "fp16-target-save"
+        target_obj.save(target_out)
+        self.assertEqual(read_tree(target_out), read_tree(target))
 
 class TestManyNodesAndLegacyGrids(_CompressedEigenCase):
     def _build_flat_archive(self, root, *, size_node, total_site, include_gs=True):

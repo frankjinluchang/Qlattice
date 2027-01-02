@@ -197,8 +197,12 @@ class TestImportContract(QlatUtilsTestCase):
         # ``['.', '<abs>/qlat-utils']``.  The guard now compares and stores the
         # canonical form, so the second sweep must record nothing.
         source_root = os.path.realpath(os.path.dirname(PACKAGE_DIR))
-        if not _path_guard.is_unbuilt_source_root(source_root):
-            self.skipTest("the checkout is built in place, so it is not stripped")
+        self.assertTrue(
+            _path_guard.is_unbuilt_source_root(source_root),
+            "this test requires an unbuilt qlat_utils checkout (no"
+            f" {source_root}/qlat_utils/lib/libqlat-utils.so); a built-in-place"
+            " checkout is not exercised by this check",
+        )
         saved_path = list(sys.path)
         self.addCleanup(lambda: sys.path.__setitem__(slice(None), saved_path))
         # The guard may already have recorded this root during collection; the
@@ -423,14 +427,16 @@ class TestVersionHandling(QlatUtilsTestCase):
                 )
 
     def test_the_distribution_metadata_is_readable(self):
-        try:
-            from importlib import metadata
-        except ImportError:  # pragma: no cover - Python < 3.8
-            self.skipTest("importlib.metadata is unavailable")
+        from importlib import metadata
+        #
         try:
             version = metadata.version("qlat-utils")
         except metadata.PackageNotFoundError:
-            self.skipTest("qlat-utils is not installed as a distribution")
+            self.fail(
+                "qlat-utils distribution metadata is required; install the"
+                " package (its [test] extra includes qlat_ref) before running"
+                " this suite"
+            )
         self.assertIsInstance(version, str)
         self.assertNotEqual(version.strip(), "")
 
@@ -438,8 +444,11 @@ class TestVersionHandling(QlatUtilsTestCase):
         # Reading the build file must not crash, and a version that looks like a
         # version is the only thing asserted about it.
         meson_path = os.path.join(os.path.dirname(PACKAGE_DIR), "meson.build")
-        if not os.path.isfile(meson_path):
-            self.skipTest("meson.build is not available (installed package)")
+        self.assertTrue(
+            os.path.isfile(meson_path),
+            f"meson.build is required at {meson_path}; run the suite from the"
+            " qlat-utils source checkout",
+        )
         import re
         #
         with open(meson_path, encoding="utf-8") as fp:

@@ -535,23 +535,33 @@ def find_mpi_compile_flags():
     return _fallback_mpi_include_flags()
 
 class TestGeometryCowCppContract(unittest.TestCase):
-    """Compile and run the direct C++ Geometry COW contract checks."""
+    """Compile and run the direct C++ Geometry COW contract checks.\n
+    A C++ compiler and the installed qlat/qlat-utils headers and shared
+    libraries are hard prerequisites; their absence is a test failure.
+    """
 
     def test_geometry_cow_cpp_contract(self):
         self.assertTrue(os.path.isfile(CPP_SOURCE), CPP_SOURCE)
         compiler = find_cxx()
-        if compiler is None:
-            self.skipTest("no C++ compiler available for the Geometry COW test")
+        self.assertIsNotNone(
+            compiler, "no C++ compiler available for the Geometry COW test"
+        )
         include_dirs, lib_dirs = find_include_and_lib_dirs()
         qlat_header = os.path.join(include_dirs[0], "qlat", "qlat.h")
         libqlat = resolve_shared_library(lib_dirs[0], "libqlat")
         libutils = resolve_shared_library(lib_dirs[1], "libqlat-utils")
-        if not os.path.isfile(qlat_header):
-            self.skipTest(f"qlat C++ headers not available at {qlat_header}")
-        if not os.path.isfile(libqlat):
-            self.skipTest(f"libqlat shared library not available at {libqlat}")
-        if not os.path.isfile(libutils):
-            self.skipTest(f"libqlat-utils shared library not available at {libutils}")
+        self.assertTrue(
+            os.path.isfile(qlat_header),
+            f"qlat C++ headers not available at {qlat_header}",
+        )
+        self.assertTrue(
+            os.path.isfile(libqlat),
+            f"libqlat shared library not available at {libqlat}",
+        )
+        self.assertTrue(
+            os.path.isfile(libutils),
+            f"libqlat-utils shared library not available at {libutils}",
+        )
         with tempfile.TemporaryDirectory(prefix="qlat-geometry-cow-cpp-") as tmpdir:
             executable = os.path.join(tmpdir, "geometry-cow")
             compile_command = compiler + [

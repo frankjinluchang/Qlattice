@@ -737,17 +737,25 @@ class TestLatLoadFileErrors(QlatUtilsTestCase):
                 qu.load_lat_data(missing, dtype=qu.DataType.RealD)
 
     def test_unreadable_existing_file_raises_os_error_without_crash(self):
-        # A chmod-000 file is unreadable for a normal user; root bypasses the
-        # permission bits, so in that environment the check degrades to a skip
-        # (it cannot be exercised without a privileged-independent mechanism).
+        # A chmod-000 file is unreadable for a normal user.  Root (or a
+        # filesystem that does not enforce permission bits) cannot exercise
+        # this path, so those environments fail the test loudly instead of
+        # skipping it.
         with tempfile.TemporaryDirectory() as tmpdir:
             path = self.make_valid_file(tmpdir, "unreadable.lat")
             os.chmod(path, 0)
             try:
-                if os.geteuid() == 0 or os.access(path, os.R_OK):
-                    self.skipTest(
-                        "permission bits do not deny reads in this environment"
-                    )
+                self.assertNotEqual(
+                    os.geteuid(),
+                    0,
+                    "the unreadable-file test requires a non-root user: root"
+                    " bypasses the permission bits",
+                )
+                self.assertFalse(
+                    os.access(path, os.R_OK),
+                    "the unreadable-file test requires a filesystem that denies"
+                    " reads through permission bits",
+                )
                 for label, action in (
                     ("load_node", lambda: qu.LatData().load_node(path)),
                     ("load", lambda: qu.LatData().load(path)),

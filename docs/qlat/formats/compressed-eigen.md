@@ -57,8 +57,12 @@ properties. The separate module-level functions
 archive paths and are not methods of `CompressedEigenSystemData`.
 The pure-NumPy `qlat_ref.compressed_eigen` module provides a serial
 `eigen_system_repartition` with the same call signature (also re-exported as
-`qlat_ref.eigen_system_repartition`); it does not provide
-`check_compressed_eigen_vectors` or FP16 encoding. See
+`qlat_ref.eigen_system_repartition`) and a serial
+`check_compressed_eigen_vectors` node-CRC checker (also exported at the
+`qlat_ref` top level).  Its internal FP16 reference helpers implement the
+documented group decoder and inverse map with an explicit exponent for tests;
+there is no public automatic on-save FP16 exponent selection or re-encoding,
+because qlat has no encoder and the format defines no canonical rule. See
 [Repartitioning](#repartitioning).
 
 The loaded node payload bytes are preserved: `load` reads them and `save`
@@ -604,8 +608,12 @@ target grids can hit a C++ `Qassert` (raised as `ValueError` through Python)
 or `SIGFPE` (for example a zero component). `qlat_ref` has no MPI or
 rank/node-count constraint and raises `ValueError` for those target grids
 before writing. (The same target-grid constraints apply to valid qlat calls.)
-`qlat_ref` still does not implement `check_compressed_eigen_vectors` or FP16
-encoding.
+`qlat_ref` implements the serial `check_compressed_eigen_vectors` node-CRC
+checker and internal FP16 reference helpers with an explicit exponent; the
+qlat_ref format tests exercise the helper decoder/inverse map and an all-FP16
+archive/repartition case; it does
+not provide public automatic on-save FP16 exponent selection or re-encoding,
+because qlat has no encoder and the format defines no canonical rule.
 
 ## Validation, errors, and compatibility
 
@@ -674,7 +682,10 @@ Compatibility notes:
   convert between single precision and FP16; it copies the compressed block
   bytes. The FP16 decoding formulas above describe the format and the
   eigenvector-loading implementation, not a conversion performed by
-  `CompressedEigenSystemData.save`.
+  `CompressedEigenSystemData.save`.  The pure-NumPy module's internal FP16
+  helpers (`_read_floats_fp16`/`_encode_fp16_group`) implement the documented
+  group decoder and inverse map with an explicit exponent for reference tests;
+  no public automatic on-save FP16 exponent selection or encoding is provided.
 - `blocks` and the per-node block count must match the product of `nb[0..3]`;
   an archive whose node files have a different block count or size is
   rejected. A `metadata.txt` mismatch discovered by `load` raises

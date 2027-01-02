@@ -214,6 +214,13 @@ class TestFftCppContract(unittest.TestCase):
                 f"stderr:\n{compiled.stderr}",
             )
             env = os.environ.copy()
+            # The C++ probe initializes a singleton rank-1 MPI job; do not let
+            # it inherit the enclosing mpiexec job's launcher variables.
+            for name in list(env):
+                if name.startswith(
+                    ("OMPI_", "PMIX_", "PMI_", "PRTE_", "ORTE_", "SLURM_")
+                ):
+                    env.pop(name, None)
             old_ld_path = env.get("LD_LIBRARY_PATH")
             env["LD_LIBRARY_PATH"] = ":".join(lib_dirs) + (
                 ":" + old_ld_path if old_ld_path else ""

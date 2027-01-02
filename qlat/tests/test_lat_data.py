@@ -1554,25 +1554,18 @@ class TestPointsSelectionAdapter(unittest.TestCase):
             np.asarray(lat_points, np.int32),
         )
         self.assertEqual(psel3.total_site.to_list(), list(total_site))
-        # A malformed .lati dtype/shape is rejected cleanly (the C++
-        # selected-points loader currently surfaces RuntimeError; ValueError is
+        # A malformed .lati dtype/shape is rejected cleanly on every rank (the
+        # C++ selected-points loader surfaces RuntimeError; ValueError is
         # equally acceptable if it is later converted to Python validation).
-        # This is only exercised at one rank: the current C++ node-0
-        # load_points_selection_info path parses before its bcast and has no
-        # collective error status, so a node-0 parse failure at >1 rank would
-        # leave the other ranks waiting in bcast.  The from_lat_data Python
-        # validation (which happens after the broadcast) is covered at every
-        # rank in test_points_selection_from_lat_data_validation.
+        # The default node-0 load path broadcasts its parse error so all ranks
+        # raise rather than leaving the others waiting in bcast.
         bad_path = os.path.join(directory, "bad-dtype.lati")
         bad_bytes = selected_points_bytes(
             "float64", np.zeros((2, 1, 1), dtype=np.float64)
         )
         write_on_rank0(bad_path, bad_bytes)
-        if q.get_num_node() == 1:
-            with self.assertRaises((ValueError, RuntimeError)):
-                q.PointsSelection().load(bad_path)
-        else:
-            self.assertIsInstance(bad_bytes, bytes)
+        with self.assertRaises((ValueError, RuntimeError)):
+            q.PointsSelection().load(bad_path)
 
     def test_points_selection_from_lat_data_validation(self):
         total_site = (4, 4, 4, 8)

@@ -119,7 +119,10 @@ line contains only eight hexadecimal digits.)
   storage word size, as in the [local Field format](field-local.md).
 - `precision="float"`/`"double"` follows the same 19-type support and
   validation as the local Field format; the caller must pass the same
-  precision when reading.
+  precision when reading. Detectable precision mismatches raise `ValueError`
+  (`"precision file size mismatch"`), and native loads reject narrowed stored
+  layouts (`"native file size mismatch"`); see
+  [Known limitations](../formats.md#known-limitations).
 
 ## Detection and read errors
 
@@ -146,7 +149,9 @@ line contains only eight hexadecimal digits.)
   [QAR archive format](../../qlat-utils/formats/qar.md).
 
 The directory has no dtype, precision, or endian metadata beyond the word
-layout implied by `sizeof(M)`; those settings are supplied by the caller.
+layout implied by `sizeof(M)`; those settings are supplied by the caller. The
+resulting ambiguities are listed under
+[Known limitations](../formats.md#known-limitations).
 
 ## Related pages and sources
 

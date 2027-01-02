@@ -60,15 +60,22 @@ class TestMpiAutoErrorCppContract(unittest.TestCase):
     def test_mpi_auto_error_cpp_contract(self):
         self.assertTrue(os.path.isfile(CPP_SOURCE), CPP_SOURCE)
         compiler = find_cxx()
-        if compiler is None:
-            self.skipTest("no C++ compiler available for the mpi_auto_error test")
+        self.assertIsNotNone(
+            compiler,
+            "a C++ compiler (g++/c++/clang++ or CXX) is required for the"
+            " mpi_auto_error test",
+        )
         include_dir, lib_dir = find_include_and_lib_dirs()
         header = os.path.join(include_dir, "qlat-utils", "mpi-auto.h")
         library = os.path.join(lib_dir, "libqlat-utils.so")
-        if not os.path.isfile(header):
-            self.skipTest(f"qlat-utils C++ headers not available at {header}")
-        if not os.path.isfile(library):
-            self.skipTest(f"libqlat-utils.so not available at {library}")
+        self.assertTrue(
+            os.path.isfile(header),
+            f"qlat-utils C++ headers are required at {header}",
+        )
+        self.assertTrue(
+            os.path.isfile(library),
+            f"libqlat-utils.so is required at {library}",
+        )
         with tempfile.TemporaryDirectory(prefix="qlat-utils-mpi-auto-error-") as tmpdir:
             executable = os.path.join(tmpdir, "mpi-auto-error")
             compile_command = compiler + [

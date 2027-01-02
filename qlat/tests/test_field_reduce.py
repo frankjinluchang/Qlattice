@@ -275,6 +275,12 @@ print(MARKER + json.dumps(data))
 
 def _clean_subprocess_env(extra):
     env = os.environ.copy()
+    # A fresh child must be a singleton MPI job: inheriting the enclosing
+    # mpiexec job variables makes its `begin_with_mpi([[1, 1, 1, 1]])` join or
+    # collide with the parent job instead of running at one rank.
+    for name in list(env):
+        if name.startswith(("OMPI_", "PMIX_", "PMI_", "PRTE_", "ORTE_", "SLURM_")):
+            env.pop(name, None)
     for key in (
         "q_default_mem_type",
         "q_num_threads",

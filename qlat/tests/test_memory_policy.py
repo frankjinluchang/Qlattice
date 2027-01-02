@@ -63,9 +63,24 @@ PROBE_PREFIX = "MEMTYPE_PROBE "
 # two legal values.
 METADATA_TYPES = ("cpu", "both")
 
-def _clean_subprocess_env(env_value):
-    """Environment for a fresh qlat process, isolated from the source tree."""
+#: Environment prefixes set by an enclosing MPI launcher.  A fresh process
+#: must not join the parent's MPI job: the probe initializes a singleton
+#: ``COMM_WORLD`` and the C++ contract declares a ``1x1x1x1`` node grid.
+LAUNCHER_ENV_PREFIXES = (
+    "OMPI_",
+    "PMIX_",
+    "PMI_",
+    "PRTE_",
+    "ORTE_",
+    "SLURM_",
+)
+
+def _clean_subprocess_env(env_value=None):
+    """Environment for a fresh single-rank process, isolated from launchers."""
     env = os.environ.copy()
+    for name in list(env):
+        if name.startswith(LAUNCHER_ENV_PREFIXES):
+            env.pop(name)
     if env_value is None:
         env.pop("q_default_mem_type", None)
     else:
@@ -276,7 +291,7 @@ class TestMemoryPolicyCppContract(unittest.TestCase):
                 f"stdout:\n{compiled.stdout}\n"
                 f"stderr:\n{compiled.stderr}",
             )
-            env = os.environ.copy()
+            env = _clean_subprocess_env()
             old_ld_path = env.get("LD_LIBRARY_PATH")
             env["LD_LIBRARY_PATH"] = ":".join(lib_dirs) + (
                 ":" + old_ld_path if old_ld_path else ""

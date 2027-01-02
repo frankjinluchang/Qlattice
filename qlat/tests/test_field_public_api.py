@@ -1,7 +1,7 @@
 """Non-I/O public API tests for Field/SelectedField/SelectedPoints and
 PointsSelection/FieldSelection.\n
-Skipped only while the new clean public modules are not yet installed during
-the migration; final integration must run these unskipped.
+The clean public modules are required; a missing or incompatible public surface
+is a hard test failure.
 """
 
 import gc
@@ -31,8 +31,10 @@ def public_api_available():
 
 class FieldPublicApiTest(unittest.TestCase):
     def setUp(self):
-        if not public_api_available():
-            self.skipTest("clean public field/selection modules not integrated yet")
+        self.assertTrue(
+            public_api_available(),
+            "clean public field/selection modules are not integrated",
+        )
         if not q.is_initialized():
             q.begin_with_mpi([[1, 1, 1, 1]])
         from qlat.field import Field, SelectedField, SelectedPoints
@@ -50,21 +52,49 @@ class FieldPublicApiTest(unittest.TestCase):
         self.PointsSelection = PointsSelection
         self.is_matching_fsel = is_matching_fsel
         self.get_psel_single = get_psel_single
-        self.geo = q.Geometry(q.Coordinate([4, 4, 4, 4]))
+        # Four sites per node direction in every axis keeps the three offset
+        # points below local to every rank at 1, 2, 4 and 8 ranks.
+        size_node = [int(v) for v in q.get_size_node().to_list()]
+        num_node = q.get_num_node()
+        total_site = [4 * v for v in size_node]
+        self.geo = q.Geometry(q.Coordinate(total_site))
         self.total_site = self.geo.total_site
-        self.points = [[0, 0, 0, 0], [1, 0, 1, 1], [1, 1, 2, 0]]
+        node_site = [int(v) for v in self.geo.node_site.to_list()]
+        offsets = [[0, 0, 0, 0], [1, 0, 1, 1], [1, 1, 2, 0]]
+        points = []
+        local_points = None
+        for node_id in range(num_node):
+            node_coord = []
+            rest = node_id
+            for axis in range(4):
+                node_coord.append(rest % size_node[axis])
+                rest //= size_node[axis]
+            origin = [node_coord[axis] * node_site[axis] for axis in range(4)]
+            node_points = [
+                [origin[axis] + offset[axis] for axis in range(4)] for offset in offsets
+            ]
+            points.extend(node_points)
+            if node_id == self.geo.id_node:
+                local_points = node_points
+        self.points = points
+        self.local_points = local_points
+        self.local_origin = [
+            int(self.geo.coor_node[i]) * node_site[i] for i in range(4)
+        ]
 
     def test_selection_public_api(self):
         PointsSelection = self.PointsSelection
         FieldSelection = self.FieldSelection
         geo = self.geo
         psel = PointsSelection(self.total_site, self.points)
-        self.assertEqual(psel.n_points, 3)
+        n_points = len(self.points)
+        self.assertEqual(n_points, 3 * q.get_num_node())
+        self.assertEqual(psel.n_points, n_points)
         self.assertEqual(psel.total_site, self.total_site)
         self.assertEqual(psel.points_dist_type, "g")
-        self.assertEqual(psel.xg_arr.shape, (3, 4))
+        self.assertEqual(psel.xg_arr.shape, (n_points, 4))
         self.assertEqual(psel.xg_arr.tolist(), self.points)
-        self.assertEqual(psel.coordinate_from_idx(1).to_list(), [1, 0, 1, 1])
+        self.assertEqual(psel.coordinate_from_idx(1).to_list(), self.points[1])
         psel_copy = psel.copy()
         self.assertEqual(psel_copy, psel)
         self.assertIsNot(psel_copy, psel)
@@ -82,17 +112,23 @@ class FieldPublicApiTest(unittest.TestCase):
         self.assertEqual(fsel.geo.total_site, self.total_site)
         self.assertEqual(
             sorted(fsel.coordinate_from_idx(i).to_list() for i in range(3)),
-            sorted(self.points),
+            sorted(self.local_points),
         )
-        self.assertGreaterEqual(fsel.idx_from_coordinate(q.Coordinate([1, 0, 1, 1])), 0)
-        self.assertEqual(fsel.idx_from_coordinate(q.Coordinate([3, 3, 3, 3])), -1)
+        self.assertGreaterEqual(
+            fsel.idx_from_coordinate(q.Coordinate(self.local_points[1])), 0
+        )
+        absent_local = [self.local_origin[i] + 3 for i in range(4)]
+        self.assertEqual(fsel.idx_from_coordinate(q.Coordinate(absent_local)), -1)
         self.assertTrue(self.is_matching_fsel(fsel, fsel.copy()))
         self.assertTrue(self.is_matching_fsel(fsel, FieldSelection(psel)))
         self.assertFalse(self.is_matching_fsel(fsel, FieldSelection(geo, 0)))
         fsel_full = FieldSelection(geo, 0)
         self.assertEqual(fsel_full.n_elems, int(geo.local_volume))
         self.assertEqual(FieldSelection(geo, -1).n_elems, 0)
-        self.assertEqual(fsel_full.to_psel().n_points, int(geo.local_volume))
+        self.assertEqual(
+            fsel_full.to_psel().n_points,
+            int(np.prod([int(v) for v in self.total_site.to_list()])),
+        )
         fsel2 = FieldSelection(psel)
         fsel2.intersect_with(fsel)
         self.assertTrue(self.is_matching_fsel(fsel2, fsel))
@@ -110,8 +146,8 @@ class FieldPublicApiTest(unittest.TestCase):
         psel = PointsSelection(total_site, self.points)
         fsel = FieldSelection(psel)
         expected = (
-            np.arange(len(self.points) * 2, dtype=np.float64).reshape(
-                len(self.points), 2
+            np.arange(len(self.local_points) * 2, dtype=np.float64).reshape(
+                len(self.local_points), 2
             )
             + 1.0
         )
@@ -120,8 +156,8 @@ class FieldPublicApiTest(unittest.TestCase):
         self.assertEqual(sf.geo.total_site, total_site)
         self.assertEqual(sf.total_site, total_site)
         self.assertEqual(sf.multiplicity, 2)
-        self.assertEqual(sf.n_elems, 3)
-        self.assertEqual(sf.n_sites, 3)
+        self.assertEqual(sf.n_elems, len(self.local_points))
+        self.assertEqual(sf.n_sites, len(self.local_points))
         self.assertEqual(sf.sizeof_m, 8)
         self.assertTrue(self.is_matching_fsel(sf.fsel, fsel))
         arr = np.asarray(sf)
@@ -227,15 +263,16 @@ class FieldPublicApiTest(unittest.TestCase):
         SelectedPoints = self.SelectedPoints
         PointsSelection = self.PointsSelection
         psel = PointsSelection(self.total_site, self.points)
+        n_points = len(self.points)
         sp = SelectedPoints(q.DataType.RealD, psel, 2)
         self.assertIs(sp.dtype, q.DataType.RealD)
         self.assertEqual(sp.geo.total_site, self.total_site)
         self.assertEqual(sp.multiplicity, 2)
-        self.assertEqual(sp.n_points, 3)
-        self.assertEqual(sp.n_sites, 3)
+        self.assertEqual(sp.n_points, n_points)
+        self.assertEqual(sp.n_sites, n_points)
         self.assertEqual(sp.psel, psel)
         self.assertEqual(sp.points_dist_type, "g")
-        sp_arr = np.arange(6, dtype=np.float64).reshape(3, 2) + 1.0
+        sp_arr = np.arange(n_points * 2, dtype=np.float64).reshape(n_points, 2) + 1.0
         arr = np.asarray(sp)
         arr[...] = sp_arr
         del arr
@@ -250,7 +287,7 @@ class FieldPublicApiTest(unittest.TestCase):
         gc.collect()
         self.assertTrue(np.array_equal(np.asarray(sp_copy), sp_arr))
         sp_zl = sp.zeros_like()
-        self.assertEqual(sp_zl.n_points, 3)
+        self.assertEqual(sp_zl.n_points, n_points)
         self.assertEqual(sp_zl.psel, psel)
         self.assertTrue(np.all(np.asarray(sp_zl) == 0))
         sp_reint = sp.reinterpret(q.DataType.ComplexD)

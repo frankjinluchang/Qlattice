@@ -60,6 +60,9 @@ static std::string qar_file_multi_vol_suffix(const Long i);
 
 static void qar_check_if_create_new_vol(QarFile& qar, const Long data_size);
 
+static void remove_qar_vol_files(const std::string& path,
+                                 const Long min_vol_idx);
+
 static std::string mk_key_from_qar_path(const std::string& path);
 
 static std::string mk_new_qar_read_cache_key(const QarFile& qar,
@@ -2339,6 +2342,53 @@ std::vector<std::string> properly_truncate_qar_vol_file(
 
 // ----------------------------------------------------
 
+static void remove_qar_vol_files(const std::string& path,
+                                 const Long min_vol_idx)
+{
+  const Long max_vol_idx = 1024 * 1024 * 1024;
+  const std::string dir = dirname(path);
+  const std::string vol_prefix = basename(path) + ".v";
+  const std::vector<std::string> entries = qls(dir);
+  for (Long iv = 0; iv < (Long)entries.size(); ++iv) {
+    const std::string& entry = entries[iv];
+    const std::string entry_basename = basename(entry);
+    if (entry_basename.size() <= vol_prefix.size() or
+        entry_basename.compare(0, vol_prefix.size(), vol_prefix) != 0) {
+      continue;
+    }
+    const Long suffix_start = vol_prefix.size();
+    if (entry_basename[suffix_start] == '0') {
+      continue;
+    }
+    bool is_digits = true;
+    bool is_large = false;
+    Long vol_idx = 0;
+    for (Long k = suffix_start; k < (Long)entry_basename.size(); ++k) {
+      const char c = entry_basename[k];
+      if (c < '0' or c > '9') {
+        is_digits = false;
+        break;
+      }
+      if (not is_large) {
+        const Long digit = c - '0';
+        if (vol_idx > (max_vol_idx - digit) / 10) {
+          is_large = true;
+        } else {
+          vol_idx = vol_idx * 10 + digit;
+        }
+      }
+    }
+    if (not is_digits or (not is_large and vol_idx < min_vol_idx) or
+        not is_regular_file(entry)) {
+      continue;
+    }
+    const Int ret = qremove(entry);
+    Qassert(ret == 0);
+  }
+}
+
+// ----------------------------------------------------
+
 void QarFile::init()
 {
   close();
@@ -2402,6 +2452,9 @@ void QarFile::init(const std::string& path_, const QFileMode mode_)
         break;
       }
     }
+    if (size() > 0) {
+      remove_qar_vol_files(path, (Long)size());
+    }
     save_index();
   } else if (mode == QFileMode::Write) {
     if (does_regular_file_exist_qar(path + ".idx")) {
@@ -2409,18 +2462,11 @@ void QarFile::init(const std::string& path_, const QFileMode mode_)
       Qassert(ret == 0);
     }
     qar_index_size_saved = 0;
-    for (Long iv = 0; iv < 1024 * 1024 * 1024; ++iv) {
-      // Remove all existing files with different suffix by looping over `iv`
-      // from `0` until file does not exist.
-      // Will not work if there is a break (e.g. file.qar, file.qar.v1,
-      // file.qar.v3).
-      const std::string path_qar_v = path + qar_file_multi_vol_suffix(iv);
-      if (not does_file_exist_cache(path_qar_v)) {
-        break;
-      }
-      const Int ret = qremove(path_qar_v);
-      Qassert(ret == 0);
+    if (does_file_exist_cache(path)) {
+      const Int ret_base = qremove(path);
+      Qassert(ret_base == 0);
     }
+    remove_qar_vol_files(path, 1);
     push_back(QarFileVol(path + qar_file_multi_vol_suffix(0), mode));
   } else {
     Qassert(false);
@@ -2650,7 +2696,9 @@ void qar_check_if_create_new_vol(QarFile& qar, const Long data_size)
   Qassert(not qar_v.null());
   Qassert(qar_v.mode() == qar.mode);
   const Long max_size = get_qar_multi_vol_max_size();
-  if (max_size > 0 and qar_v.p->max_offset + data_size > max_size) {
+  const bool is_empty_volume = qar_v.p->max_offset == (Long)qar_header.size();
+  if (max_size > 0 and not is_empty_volume and
+      qar_v.p->max_offset + data_size > max_size) {
     const Long iv = qar.size();
     const std::string path_qar_v1 = qar.path + qar_file_multi_vol_suffix(iv);
     QarFileVol qar_v1(path_qar_v1, qar.mode);
@@ -2971,20 +3019,25 @@ Int parse_qar_index(QarFileIndex& qar_index,
   Qassert(vol_idx_vec.size() == idx_vec.size());
   Qassert(fn_vec.size() == idx_vec.size());
   Qassert(qsinfo_vec.size() == idx_vec.size());
-  Long vol_idx_current = 0;
+  Long vol_idx_current = -1;
   Long idx_current = 0;
   for (Long k = 0; k < (Long)idx_vec.size(); ++k) {
     const Long i = vol_idx_vec[k];
     const Long j = idx_vec[k];
-    if (i != vol_idx_current) {
+    if (i < 0) {
+      return 37;
+    }
+    if (vol_idx_current < 0) {
+      vol_idx_current = i;
+    } else if (i != vol_idx_current) {
       if (idx_current <= 0) {
         return 36;
       }
-      vol_idx_current += 1;
+      if (i != vol_idx_current + 1) {
+        return 37;
+      }
+      vol_idx_current = i;
       idx_current = 0;
-    }
-    if (vol_idx_current != i) {
-      return 37;
     }
     if (idx_current != j) {
       return 38;
@@ -2992,6 +3045,37 @@ Int parse_qar_index(QarFileIndex& qar_index,
     idx_current += 1;
   }
   return 0;
+}
+
+static bool verify_qar_index_entry(const QarFileVol& qar, const std::string& fn,
+                                   const QarSegmentInfo& qsinfo)
+{
+  TIMER("verify_qar_index_entry");
+  Qassert(not qar.null());
+  Qassert(qar.mode() == QFileMode::Read);
+  if (qsinfo.offset != qar.p->max_offset) {
+    return false;
+  }
+  if (qsinfo.offset_end > qar.p->qfile.size()) {
+    return false;
+  }
+  QarFileVolObj& qar_obj = *qar.p;
+  const bool is_read_through = qar_obj.is_read_through;
+  const Int code = qfseek(qar_obj.qfile, qsinfo.offset, SEEK_SET);
+  QarSegmentInfo qsinfo_read;
+  const bool read_ok =
+      code == 0 and read_qar_segment_info(qar_obj, qsinfo_read);
+  qar_obj.is_read_through = is_read_through;
+  if (not read_ok) {
+    return false;
+  }
+  if (qsinfo != qsinfo_read) {
+    return false;
+  }
+  if (read_fn(qar, qsinfo) != fn) {
+    return false;
+  }
+  return true;
 }
 
 void install_qar_index(const QarFileVol& qar, const Long vol_idx,
@@ -3004,6 +3088,13 @@ void install_qar_index(const QarFileVol& qar, const Long vol_idx,
     if (i == vol_idx) {
       const std::string& fn = qar_index.fn_vec[k];
       const QarSegmentInfo& qsinfo = qar_index.qsinfo_vec[k];
+      if (not verify_qar_index_entry(qar, fn, qsinfo)) {
+        qwarn(fname +
+              ssprintf(": stale qar index entry for volume %ld fn='%s'; "
+                       "falling back to scan.",
+                       (Long)vol_idx, fn.c_str()));
+        break;
+      }
       const bool b = register_file(qar, fn, qsinfo);
       if (not b) {
         break;
@@ -3338,19 +3429,19 @@ Int qar_extract(const std::string& path_qar, const std::string& path_folder_,
     qfclose(qfile_in);
     qfclose(qfile_out);
   }
-  const Long num_vol = qar.size();
   qar.close();
   qrename(path_folder + ".acc", path_folder);
   if (is_remove_qar_after) {
     Qassert(is_directory(path_folder));
+    const bool is_filesystem_qar = is_directory(dirname(path_qar));
     if (does_file_exist(path_qar + ".idx")) {
       qremove(path_qar + ".idx");
     }
-    for (Long iv = 0; iv < num_vol; ++iv) {
-      const std::string path_qar_v = path_qar + qar_file_multi_vol_suffix(iv);
-      if (does_file_exist(path_qar_v)) {
-        qremove(path_qar_v);
-      }
+    if (does_file_exist(path_qar)) {
+      qremove(path_qar);
+    }
+    if (is_filesystem_qar) {
+      remove_qar_vol_files(path_qar, 1);
     }
   }
   return 0;

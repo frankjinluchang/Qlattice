@@ -394,3 +394,10 @@ check-time input of both, and pytest is never a runtime dependency), so a
 failing test fails the nix build. The check is enabled only for working-tree
 sources: the `-pypi` variants build from released sdists that carry no
 `tests/`, where pytest would exit 5 ("no tests ran").
+
+The `qlat` install check also runs a `postCheck` full-suite gate at 2, 4, and 8
+ranks (329 tests / 1543 subtests per rank, 0 skipped; 47.10 s, 52.51–52.53 s,
+and 58.27–58.29 s per rank).  Replacing the previous targeted IO subset adds
+about 2.6 min; direct runs peaked at 48.74/90.64/163.82 MiB of `TMPDIR`.  No
+test in either package suite uses a skip or xfail mechanism, and the
+`qlat_utils` `test_packaging.py` AST guard statically rejects them.

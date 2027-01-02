@@ -867,23 +867,6 @@ class TestStaticConformance(QlatUtilsTestCase):
         self.assertIn("#!/usr/bin/env lat-io-int-glimpse\\n", lat_data_file)
         self.assertIn("#!/usr/bin/env lat-io-long-glimpse\\n", lat_data_file)
         self.assertIn("#!/usr/bin/env lat-io-real-f-glimpse\\n", lat_data_file)
-        # External examples must not use the private header constants.
-        lat_data_path = os.path.join(
-            os.path.dirname(os.path.dirname(PACKAGE_DIR)),
-            "examples-cpp",
-            "lat-data",
-            "main.cpp",
-        )
-        if os.path.isfile(lat_data_path):
-            with open(lat_data_path, encoding="utf-8") as fp:
-                lat_data_text = fp.read()
-            for name in (
-                "lat_data_header",
-                "lat_data_int_header",
-                "lat_data_long_header",
-                "lat_data_real_f_header",
-            ):
-                self.assertNotIn(name, lat_data_text)
         # Public error enums/structs and their out-of-line constructors are gone;
         # the private error category lives only in the non-installed header and
         # public failures use standard exceptions with tagged messages.

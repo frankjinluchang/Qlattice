@@ -111,18 +111,20 @@ in buildPythonPackage.override { stdenv = stdenv; } {
   # The default suite runs single-rank in-process: the MPI-owning test module
   # (tests/test_ref_parity.py) calls ``q.begin_with_mpi([[1, 1, 1, 1]])`` in
   # ``setUpModule``, which matches mpi4py's singleton ``MPI.COMM_WORLD`` of
-  # size 1, so no ``mpiexec`` is required in the build sandbox (and no
-  # ``--allow-run-as-root``).  tests/test_mpi.py is also valid at one rank: its
-  # multi-node class is skipped with ``@unittest.skipUnless(q.get_num_node()
-  # > 1, ...)``.  The genuinely multi-node runs are a manual ``mpiexec -n 2 ...
-  # python3 -m pytest -n 0 tests/test_mpi.py`` (see qlat/README.md);
-  # mpiCheckPhaseHook is still listed so that the sandbox MPI environment is
-  # configured correctly if a test ever spawns a child process.
+  # size 1, so the default pytest invocation needs no ``mpiexec`` (and no
+  # ``--allow-run-as-root``; the Nix build user is not root).  The suite is
+  # rank-aware (tests/helpers.get_total_site() is (2, 2, 2, 2) at one rank and
+  # size_node * NODE_SITE at more), and tests branch on q.get_num_node() rather
+  # than skipping, so the same assertions run at every rank count and the
+  # default check needs no total_site pinning.
   #
-  # The suite is rank-aware (tests/helpers.get_total_site() is (2, 2, 2, 2) at
-  # one rank and size_node * NODE_SITE at more), so the same assertions hold at
-  # every rank count; at one rank the 9 multi-node tests skip themselves.  The
-  # check therefore needs no total_site pinning.
+  # Multi-rank coverage is gated by the extra ``mpiexec`` runs in ``postCheck``
+  # below, which run the full qlat suite at 2, 4, and 8 ranks.
+  # --oversubscribe lets the 2/4/8-rank jobs run on a smaller builder,
+  # --bind-to none avoids slot-binding failures, and ``-n 0`` is mandatory
+  # because pytest-xdist would otherwise fork workers *inside* each MPI rank.
+  # The suite's small rank-aware lattice and fixtures keep every rank count
+  # fast and bounded in temporary disk; the tests never skip.
   #
   # The paths and parallel defaults live in [tool.pytest.ini_options] of
   # pyproject.toml (testpaths = [ "tests" ], addopts = "-n auto
@@ -143,6 +145,21 @@ in buildPythonPackage.override { stdenv = stdenv; } {
     "-p" "no:cacheprovider"
     "-v"
   ];
+
+  # ``pytestCheckHook`` runs the default single-rank pytest invocation and then
+  # calls ``runHook postCheck``.  A failing rank makes ``mpiexec`` exit nonzero,
+  # which aborts the check phase.
+  postCheck = ''
+    run_mpi_pytest() {
+      local n_ranks="''$1"
+      echo "=== qlat full-suite multi-rank pytest: ''$n_ranks ranks ==="
+      mpiexec -n "''$n_ranks" --oversubscribe --bind-to none \
+        python3 -m pytest -n 0 -p no:cacheprovider -v || return 1
+    }
+    run_mpi_pytest 2 || exit 1
+    run_mpi_pytest 4 || exit 1
+    run_mpi_pytest 8 || exit 1
+  '';
 
   # Importing the installed package is part of the contract; it catches a
   # broken install without running any test.

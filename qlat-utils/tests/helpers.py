@@ -7,20 +7,20 @@ network, ``sys.argv`` or the environment for a decision.  That keeps a full run
 in a few seconds and makes the result reproducible across machines.\n
 This module is not a test module (its name does not start with ``test_``), so
 discovery imports it for the tests instead of collecting it.\n
-``qlat_ref`` is a **test-only** dependency
--------------------------------------------
+``qlat_ref`` is a **required test-time** dependency
+---------------------------------------------------
 :mod:`qlat_ref` is the pure-NumPy reference implementation of the same lattice
 types and RNG, so comparing against it is the strongest check the suite can make.
-It is however never a runtime dependency of ``qlat-utils`` and may legitimately
-be absent (a bare ``pip install qlat-utils`` does not pull it in), so it is
-imported through the soft gate below: ``HAS_REF`` is ``False`` and the classes
-that need it skip with a one-line reason instead of failing collection.\n
-The only third-party module the suite may assume
-------------------------------------------------
-``numpy`` is the only third-party module the suite may assume, because it is a
-real runtime dependency of ``qlat-utils``; everything else the suite imports is
-either the standard library or the ``qlat_ref`` test-only dependency gated
-above.\n
+It is never a runtime dependency of ``qlat-utils`` (a bare ``pip install
+qlat-utils`` does not pull it in), but the test suite requires it
+unconditionally: a missing :mod:`qlat_ref` fails the run instead of skipping the
+parity classes.  The nix check supplies it as a check input and the ``[test]``
+extra installs it.\n
+The only third-party modules the suite may assume
+--------------------------------------------------
+``numpy`` is the only third-party module ``qlat_utils`` itself may assume at
+runtime; the tests additionally require the test-only ``qlat_ref`` above.
+Everything else the suite imports is the standard library.\n
 ``qlat`` is NEVER imported here
 -------------------------------
 ``qlat`` depends on ``qlat_utils``; importing it from this suite would create a
@@ -33,16 +33,6 @@ import unittest
 
 import numpy as np
 import qlat_utils as qu
-
-try:
-    import qlat_ref as qr
-
-    HAS_REF = True
-    _NO_REF_REASON = "qlat_ref is not importable (test-only dependency)"
-except Exception as exc:  # noqa: BLE001 - any import failure means "no qlat_ref"
-    qr = None
-    HAS_REF = False
-    _NO_REF_REASON = f"qlat_ref is not importable ({exc})"
 
 ### -------------------------------------------------------------------
 

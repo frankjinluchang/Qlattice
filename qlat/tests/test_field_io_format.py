@@ -146,11 +146,38 @@ def dtype_of(entry):
 
 def make_psel(entry):
     total_site = entry.get("geometry", {}).get("total_site", TOTAL_SITE)
+    total_site = [int(v) for v in total_site]
     selection = entry.get("selection")
     points = selection.get("points") if isinstance(selection, dict) else None
-    return q.PointsSelection(q.Coordinate(total_site), points or POINTS)
+    # The frozen point list contains a coordinate at ``z == total_site[2]``.
+    # Single-node directions wrap such a coordinate periodically, while a
+    # decomposed direction drops a point it does not own, so make the
+    # periodic coordinate explicit to keep the selection rank-independent.
+    wrapped = [
+        [int(value) % extent for value, extent in zip(point, total_site)]
+        for point in (points or POINTS)
+    ]
+    return q.PointsSelection(q.Coordinate(total_site), wrapped)
 
 def make_fsel(entry):
+    selection = entry.get("selection")
+    if isinstance(selection, dict):
+        fsel_file = selection.get("fsel_file")
+    elif isinstance(selection, str):
+        fsel_file = selection
+    else:
+        fsel_file = None
+    if fsel_file:
+        path = FIXTURES / fsel_file
+        if not path.is_file():
+            raise AssertionError(f"missing selection fixture: {path}")
+        # The frozen fixture selection is the authority for archive records:
+        # rebuilding it from the manifest point list can disagree once an
+        # out-of-range coordinate wraps in one layout but is rejected by
+        # another rank decomposition.
+        fsel = q.FieldSelection()
+        fsel.load(str(path))
+        return fsel
     return q.FieldSelection(make_psel(entry))
 
 def io_kwargs(meta):
@@ -258,7 +285,11 @@ def fill_object(obj, entry):
         # collective order must be computed on every rank even when one rank's
         # local array already has the full manifest shape.
         order = _global_selected_order(obj.fsel)
-        if expected.shape[0] != len(order) or expected.shape[1:] != arr.shape[1:]:
+        if (
+            expected.ndim != arr.ndim
+            or expected.shape[0] != len(order)
+            or expected.shape[1:] != arr.shape[1:]
+        ):
             raise AssertionError(f"fill shape {arr.shape} != {expected.shape}")
         row_of_site = {int(site): row for row, site in enumerate(order)}
         for row, local_index in enumerate(obj.fsel.indices):
@@ -335,8 +366,10 @@ class FieldIoFormatTest(unittest.TestCase):
             q.begin_with_mpi([[1, 1, 1, 1]])
 
     def setUp(self):
-        if not new_io_available():
-            self.skipTest("new erased Field/SelectedField I/O API not integrated yet")
+        self.assertTrue(
+            new_io_available(),
+            "new erased Field/SelectedField I/O API is not integrated",
+        )
         self.tmp = collective_tmp_dir()
         self.addCleanup(cleanup_collective_tmp, str(self.tmp))
 
@@ -636,6 +669,46 @@ class FieldIoFormatTest(unittest.TestCase):
                     tree_hashes(out),
                     fixture_tree_hashes(archive["path"]),
                 )
+
+    def test_archive_selected_field_empty_local_selection(self):
+        # Some ranks can own no selected sites while other ranks carry the
+        # payload (e.g. the 4-node archive grid under a 4-rank job).  Every
+        # rank must still recover the global total_site and trailing
+        # dimensions, for both selection recovery and a known receiver
+        # selection, so values can be gathered and written back.
+        archive = next(a for a in MANIFEST["archives"] if a["id"] == "nsn_archive")
+        sfr = q.open_fields(
+            str(FIXTURES / archive["path"]),
+            "r",
+            q.Coordinate(archive["new_size_node"]),
+        )
+        try:
+            for record in archive["entries"]:
+                if "selection" not in record:
+                    continue
+                dtype = getattr(q.DataType, record["dtype"])
+                expected = expected_loaded_values(record)
+                for use_known_fsel in (False, True):
+                    with self.subTest(
+                        field=record["field_name"], known_fsel=use_known_fsel
+                    ):
+                        kwargs = {}
+                        if use_known_fsel:
+                            kwargs["fsel"] = make_fsel(record)
+                            kwargs["multiplicity"] = record["multiplicity"]
+                        sf = q.SelectedField(dtype, **kwargs)
+                        sf.load(
+                            sfr,
+                            field_name=record["field_name"],
+                            **io_kwargs(record["new_load"]),
+                        )
+                        self.assertEqual(sf.geo.total_site.to_list(), TOTAL_SITE)
+                        arr = np.asarray(sf)
+                        self.assertEqual(arr.shape[0], sf.fsel.n_elems)
+                        self.assertEqual(arr.shape[1:], expected.shape[1:])
+                        np.testing.assert_array_equal(gathered_values(sf), expected)
+        finally:
+            sfr.close()
 
     # --- NERSC / CPS gauge formats --------------------------------------
 
@@ -1124,8 +1197,7 @@ class StaticNoTypedIOTest(unittest.TestCase):
     def test_new_field_io_public_header_is_handle_only(self):
         repo = Path(__file__).resolve().parents[2]
         p = repo / "qlat" / "qlat" / "include" / "qlat" / "field-io-ops.h"
-        if not p.exists():
-            self.skipTest("new field-io-ops.h not present in this tree")
+        self.assertTrue(p.is_file(), f"new field-io-ops.h not present: {p}")
         text = p.read_text()
         self.assertNotIn("template", text)
         self.assertNotRegex(text, r"\b(FieldT|SelectedFieldT|SelectedPointsT)\s*<")
@@ -1144,12 +1216,11 @@ class StaticNoTypedIOTest(unittest.TestCase):
 
     def test_final_tree_has_no_typed_io_implementations(self):
         """Final gate: after old typed I/O removal, no typed/templated I/O
-        entry points or kernels may remain.  Skipped only while the new public
-        I/O API has not yet been integrated into the tree."""
-        if not new_io_available():
-            self.skipTest(
-                "new erased I/O not integrated yet; final removal guard pending"
-            )
+        entry points or kernels may remain."""
+        self.assertTrue(
+            new_io_available(),
+            "new erased Field/SelectedField I/O API is not integrated",
+        )
         repo = Path(__file__).resolve().parents[2]
         io_headers = [
             "qlat/qlat/include/qlat/field-io-ops.h",

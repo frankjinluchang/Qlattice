@@ -105,6 +105,9 @@ in (buildPythonPackage.override { stdenv = stdenv; }) rec {
     "-v"
   ];
 
+  # pytestCheckHook discovers every repo-tests/test_*.py; this includes the
+  # LatData external-source guards moved out of qlat-utils so that package's
+  # suite no longer reads examples-cpp or sibling package sources.
   enabledTestPaths = [ "repo-tests" ];
 
   # The integration tests read the checkout from QLAT_REPO_ROOT/cwd and run

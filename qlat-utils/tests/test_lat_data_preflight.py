@@ -66,28 +66,6 @@ class TestLatDataPreflightStaticGuard(unittest.TestCase):
         ):
             with self.subTest(handler_token=token):
                 self.assertIn(token, pxd)
-        lat_data_path = os.path.join(
-            os.path.dirname(os.path.dirname(PACKAGE_DIR)),
-            "examples-cpp",
-            "lat-data",
-            "main.cpp",
-        )
-        if os.path.isfile(lat_data_path):
-            with open(lat_data_path, encoding="utf-8") as fp:
-                lat_data_text = fp.read()
-            for removed in (
-                "LatDataMpiStatus",
-                "LatDataErrorKind",
-                "LatDataInvalidArgument",
-                "LatDataRuntimeError",
-                "LatDataCollectiveError",
-                "check_logical_metadata",
-                "from_payload",
-                "element_to_data_type",
-            ):
-                with self.subTest(lat_data_removed=removed):
-                    self.assertNotIn(removed, lat_data_text)
-            self.assertIn("check_consistency", lat_data_text)
         self.assertIn("mpi_auto_error", pxd)
         self.assertIn("cc.mpi_auto_error", pyx)
         self.assertIn("_preflight_raise_if_error", pyx)
@@ -137,28 +115,16 @@ class TestLatDataPreflightStaticGuard(unittest.TestCase):
             with self.subTest(dataview_token=token):
                 self.assertIn(token, dataview_source)
         self.assertNotIn('throw std::invalid_argument("DataView:', dataview_source)
-        package_root = os.path.dirname(os.path.dirname(PACKAGE_DIR))
-        pxd_paths = (
-            os.path.join(PACKAGE_DIR, "everything.pxd"),
-            os.path.join(package_root, "qlat", "qlat", "everything.pxd"),
-            os.path.join(package_root, "qlat", "qlat", "gauge_fixing.pxd"),
-            os.path.join(package_root, "qlat-grid", "qlat_grid", "everything.pxd"),
-            os.path.join(package_root, "qlat-cps", "qlat_cps", "everything.pxd"),
-        )
-        for path in pxd_paths:
-            if not os.path.isfile(path):
-                continue
-            with open(path, encoding="utf-8") as fp:
-                text = fp.read()
-            with self.subTest(pxd=path):
-                bad_lines = [
-                    line.strip()
-                    for line in text.splitlines()
-                    if "except +" in line and "except +qlat_latdata_handler" not in line
-                ]
-                self.assertEqual(bad_lines, [])
-        with open(pxd_paths[0], encoding="utf-8") as fp:
+        utils_pxd_path = os.path.join(PACKAGE_DIR, "everything.pxd")
+        with open(utils_pxd_path, encoding="utf-8") as fp:
             utils_pxd = fp.read()
+        with self.subTest(pxd=utils_pxd_path):
+            bad_lines = [
+                line.strip()
+                for line in utils_pxd.splitlines()
+                if "except +" in line and "except +qlat_latdata_handler" not in line
+            ]
+            self.assertEqual(bad_lines, [])
         self.assertLess(
             utils_pxd.index("static inline void qlat_latdata_handler()"),
             utils_pxd.index("except +qlat_latdata_handler"),

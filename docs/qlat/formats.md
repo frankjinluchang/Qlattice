@@ -185,6 +185,81 @@ conversion):
   container validation belong to `LatData`; see
   [LatData `.lat` format](../qlat-utils/formats/lat.md).
 
+### Known limitations
+
+These checks are best-effort within the frozen formats; no dtype/precision tag
+or other format extension has been added.
+
+- **No dtype or precision tag.** The caller supplies the target dtype, and the
+  files do not record whether a precision conversion was used. Explicit
+  precision mismatches that are detectable from the stored size raise
+  `ValueError` (`"precision file size mismatch"`), and native loads reject
+  stored layouts narrower than the target element size (`"native file size
+  mismatch"`). Some layouts are intrinsically ambiguous: target `ComplexF`
+  has element size 8, which collides with the 8-byte double-word storage size,
+  so native `ComplexF` and precision-double layouts are indistinguishable, and
+  a `ComplexF` precision-float load can alias a header size of 8.
+- **Native precision narrowing.** Loading a precision-converted file with
+  `precision=None` remains ambiguous when a larger stored `sizeof(M)` is also
+  a valid legacy packed-multiplicity header. Only under-sized native layouts
+  are reliably rejected; legacy larger-header multiplicity rescaling is
+  preserved.
+- **Archive payload metadata.** Archive records carry no dtype or size
+  metadata. Payload sizes not divisible by the read element size, or
+  inconsistent shard/selected-block multiplicity, raise `ValueError`; a
+  mismatch whose payload size happens to be divisible by the read dtype can
+  still be silently reinterpreted.
+- **Collective and index-fallback behavior.** Archive precision, size/
+  multiplicity, and receiver-selection mismatches raise `ValueError` on all
+  ranks, including ranks with no local shards or an empty local selection. A
+  malformed `index.qar` is not trusted: the reader falls back collectively to
+  header scanning.
+- **Runtime C++ IO contract probe.** A dedicated runtime C++ contract probe
+  for these field IO paths remains a test gap; the current checks are
+  Python/unittest and archive-fixture tests.
+
+(verification-coverage)=
+### Verification coverage
+
+- **Dtype and precision matrix.** `test_field_io_types.py` (12 tests) covers
+  all 23 canonical field dtypes through local dense/selected files and
+  archives, with endian and precision coverage for the 19 precision-capable
+  types, multi-component precision, and rejection for the four non-precision
+  types. It checks fresh and old-fixture `FieldSelection` files, dense and
+  selected archive records for all types, archive and local/archive precision
+  mismatches, and native narrowed-layout rejection.
+  `test_field_io_integrity.py` (12 tests) covers archive append, duplicate
+  names, truncation repair and garbage tails, missing/stale/malformed
+  `index.qar` fallback, cross-partition archives, `LatData` CRC rejection,
+  compressed-eigen repartition, and NERSC/CPS failure paths.  Its two
+  crafted-archive tests cover a dense `RealD` archive whose payload is not
+  divisible by `sizeof(M)=8` (1 byte per site, expected `ValueError`) and a
+  sparse selected archive whose node block sizes are 1 and 2 (intended
+  `ValueError` on every rank).  The selected case also covers the
+  cross-rank selected-shard multiplicity fix in `field-raw-io.cpp`: all ranks'
+  nonzero block sizes are compared through `f_glb_min`/`f_glb_max` (with a
+  sentinel for ranks holding only empty shards) before multiplicity is
+  broadcast, so a disagreement fails collectively instead of surfacing a later
+  broadcast error.  The crafted selected test still gives every rank a selected
+  point to avoid the separate empty-local-selected-shard loader defect; that
+  defect is not claimed fixed here.
+- **Format fixtures and selection regression.** `test_field_io_format.py` has
+  17 tests, including the new
+  `test_archive_selected_field_empty_local_selection` regression and the old
+  fixture read/write-identical checks. Its former erased-I/O skip guards are
+  hard assertions; no test in the suite uses skip or xfail mechanisms.
+- **Multi-rank gating.** The qlat single-rank Nix install check reports 329 tests / 1541 subtests in 21 modules with 0 skipped. The qlat Nix `postCheck`
+  now runs the full suite at 2, 4, and 8 ranks, reporting 329 tests / 1543
+  subtests per rank and 0 skipped in 47.10 s, 52.51–52.53 s, and 58.27–58.29 s
+  per rank.  Direct full-suite runs peaked at 48.74/90.64/163.82 MiB of
+  `TMPDIR`; replacing the previous targeted IO subset adds about 2.6 min.
+- **QAR container coverage.** `qlat-utils/tests/test_qar_integrity.py` (29
+  tests / 20 subtests) checks multi-volume round trips, rotation boundaries and
+  oversized-first behavior, legacy header-only-base indexes, index validation
+  and stale-index scan fallback, append/rewrite cleanup, volume gaps and
+  truncation failures, trailing garbage, and payload CRC detection. The
+  qlat-utils suite also has the `test_packaging.py` AST no-skip guard.
+
 ## Cross-package formats
 
 - **QAR** (`qlat_utils`): QAR archives hold arbitrary named byte content and

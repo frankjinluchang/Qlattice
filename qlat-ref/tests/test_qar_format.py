@@ -49,6 +49,20 @@ def read_segments(path, **kwargs):
     finally:
         reader.close()
 
+def rewrite_index_entry_numbers(index, changes):
+    """Rewrite selected canonical index entry numbers for crafted tests."""
+    lines = index.split(b"\n")
+    entry_number = 0
+    for position, line in enumerate(lines):
+        if not line.startswith(b"QAR-FILE-IDX "):
+            continue
+        if entry_number in changes:
+            parts = line.split(b" ")
+            parts[2] = str(changes[entry_number]).encode("ascii")
+            lines[position] = b" ".join(parts)
+        entry_number += 1
+    return b"\n".join(lines)
+
 class TestQarSegmentBytes(unittest.TestCase):
     """``QarSegment``, ``parse_qar_bytes`` and ``build_qar``."""
 
@@ -558,6 +572,37 @@ class TestReadWriteFiles(unittest.TestCase):
             with self.assertRaises(qar.QarFormatError):
                 qar.read_qar(base)
             self.assertEqual(read_segments(base, use_index=False), BASIC_SEGMENTS)
+
+    def test_reader_validates_index_entry_numbers(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir) / "archive.qar"
+            qar.write_qar(base, BASIC_SEGMENTS)
+            index = Path(f"{base}.idx")
+            good = index.read_bytes()
+            bad_cases = (
+                ("wrong entry number", {0: 5}, "entry: index=5 archive=0"),
+                ("duplicate entry number", {1: 0}, "duplicate entry"),
+                (
+                    "out-of-order entry numbers",
+                    {0: 1, 1: 0},
+                    "entry: index=1 archive=0",
+                ),
+            )
+            for label, changes, expected in bad_cases:
+                with self.subTest(label=label):
+                    index.write_bytes(rewrite_index_entry_numbers(good, changes))
+                    with self.assertRaisesRegex(qar.QarFormatError, expected):
+                        qar.read_qar(base)
+                    self.assertEqual(
+                        read_segments(base, use_index=False), BASIC_SEGMENTS
+                    )
+            index.write_bytes(good)
+            self.assertEqual(read_segments(base), BASIC_SEGMENTS)
+            entries = qar.parse_qar_index(good)
+            for label, entry in (("middle", entries[1]), ("last", entries[2])):
+                with self.subTest(label=f"valid single {label} entry"):
+                    qar.write_qar_index(index, [entry])
+                    self.assertEqual(read_segments(base), BASIC_SEGMENTS)
 
     def test_read_missing_archive(self):
         with tempfile.TemporaryDirectory() as tmpdir:

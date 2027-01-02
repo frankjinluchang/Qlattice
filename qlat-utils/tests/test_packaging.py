@@ -3,11 +3,10 @@ Packaging contract: every installed module is listed in ``meson.build``, and the
 test suite itself is not installed.\n
 This is the qlat-ref ``TestPackaging`` idea adapted to ``qlat-utils``.  The suite
 lives *inside* the source tree, so it can read ``qlat-utils/meson.build`` and
-``qlat-utils/qlat_utils/meson.build`` directly -- but only when the test file is
-run from a checkout.  In the nix install check and in any installed deployment
-those files are absent, so every test here skips itself with ``self.skipTest``
-instead of failing; the package is still perfectly usable without its build
-files.\n
+``qlat-utils/qlat_utils/meson.build`` directly.  Those build files are a
+required prerequisite: if they are absent (for example an installed deployment
+that copied the tests without the checkout) the packaging tests fail loudly
+instead of skipping, because this suite must always execute.\n
 ``meson.build`` is meson's own language, not Python, so the ``files(...)`` lists
 are read with a regular expression over the quoted paths.  The check is
 deliberately tolerant about *how* the lists are assembled (the package root uses
@@ -19,6 +18,7 @@ things that matter:\n
 2. nothing under ``tests/`` is installed.
 """
 
+import ast
 import os
 import re
 import unittest
@@ -88,8 +88,11 @@ class TestPackaging(QlatUtilsTestCase):
     """The ``meson.build`` install lists against the source tree."""
 
     def setUp(self):
-        if find_meson_build() is None:
-            self.skipTest("meson.build is not available (installed package)")
+        self.assertIsNotNone(
+            find_meson_build(),
+            f"qlat-utils meson.build files are required at {ROOT_MESON} and"
+            f" {PACKAGE_MESON}",
+        )
 
     def test_the_build_files_are_present(self):
         root, package = find_meson_build()
@@ -274,6 +277,68 @@ class TestTestsDirectory(QlatUtilsTestCase):
             with self.subTest(module=name):
                 module = importlib.import_module(f"tests.{name}")
                 self.assertIsNotNone(module)
+
+    def test_no_skip_mechanisms_are_used(self):
+        # No test in this suite may be skipped or expected to fail; every test
+        # must execute and assert.  Scan the whole tests directory statically so
+        # a future skip decorator, skipTest call, pytest skip or xfail is caught
+        # before it can silently return.
+        forbidden_attributes = {
+            "skipTest",
+            "skipIf",
+            "skipUnless",
+            "skip",
+            "skipif",
+            "xfail",
+            "expectedFailure",
+            "importorskip",
+        }
+        forbidden_names = {"skip", "skipIf", "skipUnless", "xfail", "importorskip"}
+        forbidden_imports = {
+            "unittest": {"skip", "skipIf", "skipUnless", "expectedFailure"},
+            "pytest": {"skip", "xfail", "importorskip"},
+        }
+        offenders = []
+        for filename in sorted(os.listdir(TESTS_DIR)):
+            if not filename.endswith(".py"):
+                continue
+            path = os.path.join(TESTS_DIR, filename)
+            with open(path, encoding="utf-8") as fp:
+                tree = ast.parse(fp.read(), filename=path)
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr in forbidden_attributes
+                ):
+                    offenders.append(f"{filename}:{node.lineno}: .{node.attr}")
+                elif isinstance(node, ast.Call):
+                    if isinstance(node.func, ast.Name) and (
+                        node.func.id in forbidden_names
+                    ):
+                        offenders.append(f"{filename}:{node.lineno}: {node.func.id}()")
+                elif isinstance(node, ast.FunctionDef):
+                    for decorator in node.decorator_list:
+                        if isinstance(decorator, ast.Name) and (
+                            decorator.id in forbidden_names
+                        ):
+                            offenders.append(
+                                f"{filename}:{node.lineno}: @{decorator.id}"
+                            )
+                elif (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module in forbidden_imports
+                ):
+                    for alias in node.names:
+                        if alias.name in forbidden_imports[node.module]:
+                            offenders.append(
+                                f"{filename}:{node.lineno}:"
+                                f" from {node.module} import {alias.name}"
+                            )
+        self.assertEqual(
+            offenders,
+            [],
+            f"skip/xfail mechanisms are forbidden in the qlat-utils suite: {offenders}",
+        )
 
     def test_the_source_tree_does_not_gain_artifacts(self):
         # The suite must never write into the source tree: caches and outputs

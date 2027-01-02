@@ -88,18 +88,58 @@ not installed with the package (meson does not install `tests/`, exactly as for
 [`qlat-ref`](../qlat-ref); an installed `qlat` carries no test code).  They run
 against the **installed** package.
 
-There are **4 test modules, 101 tests** (45 + 16 + 25 + 15).  All 101 pass with
-**0 skipped at both one and two ranks** (**209 subtests** at each rank):
+There are **21 test modules, 329 tests / 1541 subtests** in the default
+single-rank Nix install check (0 skipped, 0 xfailed).  The new
+`test_field_io_types.py` (12 tests) covers all 23 canonical field data types
+through local dense/selected files and archives, endianness, precision
+conversion and mismatch rejection for the 19 precision-capable types, and
+`FieldSelection`; the new
+`test_field_io_integrity.py` (12 tests) covers archive append/duplicate/
+truncate/repair, index deletion and fallback, cross-partition archives,
+LatData CRC rejection, compressed-eigen repartition, and NERSC/CPS failure
+paths.  Its two crafted-archive tests cover a dense `RealD` payload not
+divisible by `sizeof(M)=8` and a sparse selected archive whose node block sizes
+are 1 and 2; the selected case also covers the cross-rank selected-shard
+multiplicity fix (all ranks' nonzero block sizes are compared before
+broadcasting multiplicity, so the intended collective `ValueError` is raised on
+every rank).  The crafted selected test still gives every rank a selected
+point, so the separate empty-local-selected-shard loader defect is not claimed
+fixed.  `test_field_io_format.py` now has 17 tests, including
+`test_archive_selected_field_empty_local_selection`; its former erased-I/O
+skip guards are hard assertions.  No test in the suite uses a skip or xfail
+mechanism: multi-node tests branch on `q.get_num_node()` instead of skipping,
+and every test is expected to execute at each rank.
 
-| File | Contents |
-|---|---|
-| [`tests/test_ref_parity.py`](tests/test_ref_parity.py) | numerical parity against `qlat_ref` (gauge fixing, fields, RNG, HMC); owns the MPI setup: `q.begin_with_mpi([[1, 1, 1, 1]])` once in `setUpModule` |
-| [`tests/test_ref_interface_parity.py`](tests/test_ref_interface_parity.py) | names, signatures and type members against `qlat_ref` |
-| [`tests/test_mpi.py`](tests/test_mpi.py) | MPI helpers and geometry; all 25 tests run at both one and two ranks, branching on `q.get_num_node()` instead of skipping |
-| [`tests/test_path_guard.py`](tests/test_path_guard.py) | the `_path_guard.py` import guard: canonical/realpath normalisation, idempotent per-module re-sweep without entry accumulation, symlink-aware stale-module purge — this is what makes the suite run against the installed package instead of the unbuildable source tree |
-| [`tests/helpers.py`](tests/helpers.py) | shared constants and deterministic helpers (not a test module) |
-| [`tests/_path_guard.py`](tests/_path_guard.py) | the `sys.path` / `sys.modules` guard itself |
-| [`tests/conftest.py`](tests/conftest.py) | pytest hook that keeps the unbuilt source tree from shadowing the installed package |
+The Nix `postCheck` now runs the **full suite** at 2, 4, and 8 ranks.  It
+reports **329 tests / 1543 subtests per rank**, 0 skipped; each rank times
+**47.10 s** at 2 ranks, **52.51–52.53 s** at 4 ranks, and **58.27–58.29 s** at 8
+ranks.  Direct full-suite runs peaked at 48.74/90.64/163.82 MiB of `TMPDIR`;
+replacing the previous targeted IO subset adds about 2.6 min.
+
+| File | Tests | Contents |
+|---|---|---|
+| [`tests/test_alias_removal.py`](tests/test_alias_removal.py) | 1 | legacy alias-removal guard |
+| [`tests/test_compressed_eigen.py`](tests/test_compressed_eigen.py) | 21 | compressed-eigen save/load, validation and checksum cases |
+| [`tests/test_constvector_contract.py`](tests/test_constvector_contract.py) | 5 | read-only `get_data_const`/`ConstVector` C++ contract and static guards |
+| [`tests/test_fft_cpp_contract.py`](tests/test_fft_cpp_contract.py) | 2 | C++ FFT contract |
+| [`tests/test_fft_selected_shuffle.py`](tests/test_fft_selected_shuffle.py) | 18 | FFT selected-shuffle coverage |
+| [`tests/test_field_archive_empty_sparse.py`](tests/test_field_archive_empty_sparse.py) | 5 | empty selected-site archive records, receiver selection and multiplicity rules |
+| [`tests/test_field_io_format.py`](tests/test_field_io_format.py) | 17 | frozen format fixtures, erased dense/selected local and archive IO, NERSC/CPS fixtures, and `test_archive_selected_field_empty_local_selection` |
+| [`tests/test_field_io_integrity.py`](tests/test_field_io_integrity.py) | 12 | archive lifecycle/index/cross-partition paths, crafted dense-payload and selected-shard block-size disagreement branches, cross-rank selected-shard multiplicity agreement, LatData CRC rejection, compressed-eigen repartition, NERSC/CPS failure paths |
+| [`tests/test_field_io_types.py`](tests/test_field_io_types.py) | 12 | 23 field dtypes across endian; precision for the 19 capable types; mismatch rejection, archive all-types, `FieldSelection` |
+| [`tests/test_field_public_api.py`](tests/test_field_public_api.py) | 4 | public Field API checks |
+| [`tests/test_field_reduce.py`](tests/test_field_reduce.py) | 10 | `glb_sum`/`glb_max`/`glb_min`/`glb_sum_tslice` edge cases and device/host agreement |
+| [`tests/test_geometry_cow.py`](tests/test_geometry_cow.py) | 11 | Geometry copy-on-write, C++ contract and static guards |
+| [`tests/test_lat_data.py`](tests/test_lat_data.py) | 68 | LatData typed API, collectives, adapters and Cython/C++ guards |
+| [`tests/test_memory_policy.py`](tests/test_memory_policy.py) | 6 | memory-policy default, environment override and C++ contract |
+| [`tests/test_mem_type_api.py`](tests/test_mem_type_api.py) | 18 | memory API surface, view-count handling and static guards |
+| [`tests/test_memtype_both_contract.py`](tests/test_memtype_both_contract.py) | 6 | `MemType::Both` rejection and API/static-state guards |
+| [`tests/test_mpi.py`](tests/test_mpi.py) | 32 | MPI helpers, geometry and `mpi_auto_error`; rank-aware without skips |
+| [`tests/test_path_guard.py`](tests/test_path_guard.py) | 15 | the `_path_guard.py` import guard |
+| [`tests/test_points_selection_txt.py`](tests/test_points_selection_txt.py) | 4 | `PointsSelection` `.lati` and legacy `.txt` formats |
+| [`tests/test_ref_interface_parity.py`](tests/test_ref_interface_parity.py) | 16 | names, signatures and type members against `qlat_ref` (143 subtests; includes the registered shared name `check_compressed_eigen_vectors`) |
+| [`tests/test_ref_parity.py`](tests/test_ref_parity.py) | 46 | numerical parity against `qlat_ref`; owns the MPI setup |
+| [`tests/__init__.py`](tests/__init__.py), [`tests/helpers.py`](tests/helpers.py), [`tests/_path_guard.py`](tests/_path_guard.py), [`tests/conftest.py`](tests/conftest.py), [`tests/fixtures/`](tests/fixtures) | — | package marker, rank-aware shared helpers, installed-package import guard, pytest guard hook, and read-only format fixtures (not test modules) |
 
 **pytest (the canonical runner).**  The runner settings live in
 `[tool.pytest.ini_options]` of [`pyproject.toml`](pyproject.toml), so the plain
@@ -149,10 +189,12 @@ default `-n auto` has to be switched off.  With the `test` extra installed,
 `-n 0` is exactly that (xdist's own "no workers" value):
 
 ```bash
-mpiexec -n 2 --oversubscribe --bind-to none \
-    python3 -m pytest -n 0 tests/test_mpi.py -v
+cd qlat
+mpiexec -n 2 --oversubscribe --bind-to none python3 -m pytest -n 0 tests/test_mpi.py -v
 ```
 
+The Nix `postCheck` uses the same pattern, adding `--bind-to none
+--oversubscribe -p no:cacheprovider -v` and runs the full suite.
 A plain pip install without the test extra has no xdist, so `-n` is an
 unrecognised argument; use the equivalent override instead:
 
@@ -163,29 +205,12 @@ mpiexec -n 2 --oversubscribe --bind-to none \
 ```
 
 `tests/test_mpi.py` is written to pass at any `num_node >= 1`; its methods
-branch on `q.get_num_node()` instead of skipping, so all 25 tests run at one
-rank as well as at two.
-
-The suite is rank-aware: `tests/helpers.get_total_site()` is `(2, 2, 2, 2)` at
-one rank and `size_node * NODE_SITE` at more, because `q.Geometry` aborts when
-an extent is not divisible by the node decomposition.  The parity assertions
-therefore hold at both one and two ranks, with **0 skipped**.  At one rank the
-suite reports **101 passed + 209 subtests**; under `mpiexec -n 2 ... -n 0 tests`
-both ranks report the same **101 passed + 209 subtests**, and
-`tests/test_mpi.py` reports **25 passed + 37 subtests** at either rank.
-
-Measured on this checkout in the rebuilt Nix environment (pytest and
-pytest-xdist installed):
-
-| Invocation | Result |
-|---|---|
-| `pytest` at one rank | **101 passed + 209 subtests** |
-| `pytest -n 0` at one rank | same 101 tests, one interpreter |
-| `unittest discover` at one rank | **Ran 101 tests, OK** in ~2.4 s |
-| whole suite under `mpiexec -n 2 ... -n 0 tests` | **101 passed + 209 subtests** on both ranks |
-| `mpiexec -n 2 … tests/test_mpi.py` | **25 passed + 37 subtests** |
-| `tests/test_mpi.py` at one rank | **25 passed + 37 subtests** |
-| `python3 -O -m pytest` | **101 passed + 209 subtests** |
+branch on `q.get_num_node()` instead of skipping, so all 32 tests run at one
+rank as well as at more.  The suite as a whole is rank-aware:
+`tests/helpers.get_total_site()` is derived from the node decomposition
+because `q.Geometry` aborts when an extent is not divisible by the node
+decomposition.  The Nix multi-rank gate now exercises the full suite at 2, 4,
+and 8 ranks (329 tests / 1543 subtests per rank, 0 skipped).
 
 **unittest (no extra dependencies).**  Still fully supported, and the fallback
 when pytest is not installed:
@@ -202,10 +227,12 @@ python3 -m unittest discover -s qlat/tests -t qlat -v
 ```
 
 **nix.**  The derivation runs the same suite as an install check with
-`pytestCheckHook` + pytest-xdist, so a failing test fails the nix build;
-`./scripts/qlat-tests.sh` runs it in the `./scripts` flow.  The `-pypi`
-variants skip the check: the released sdists carry no `tests/`, and pytest would
-otherwise exit with code 5 ("no tests collected").
+`pytestCheckHook` + pytest + pytest-xdist, so a failing test fails the nix
+build; `postCheck` then runs the full suite at 2, 4, and 8 ranks.  The
+default single-rank install check reports **329 passed, 1541 subtests** in
+**20.49 s**.  `./scripts/qlat-tests.sh` runs the suite in the `./scripts` flow.
+The `-pypi` variants skip the check: the released sdists carry no `tests/`, and
+pytest would otherwise exit with code 5 ("no tests collected").
 
 Because the suite runs against the installed package, a stale build shows up as
 a failure rather than a false pass — rebuild `./result-py-local` before drawing

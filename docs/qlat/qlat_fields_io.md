@@ -208,7 +208,10 @@ pages cover [field-local](formats/field-local.md),
 `precision` and `endian` are validated in Python and handled by this field I/O
 layer, not by `LatData`. `precision="float"`/`"double"` is supported for the
 19 field dtypes whose `supports_precision_io` is true; `Long`, `Int`, `Char`,
-and `Coordinate` raise `ValueError` for precision conversion.
+and `Coordinate` raise `ValueError` for precision conversion. Detectable
+precision mismatches raise `ValueError`, and native loads reject narrowed
+layouts; some layouts remain intrinsically ambiguous. See
+[Known limitations](formats.md#known-limitations).
 
 ---
 

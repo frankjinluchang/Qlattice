@@ -27,7 +27,7 @@ test = [
 
 [tool.pytest.ini_options]
 # ``cd qlat-ref && python3 -m pytest`` runs the whole suite on several cores.
-# The suite is 600 tests (783 subtests) in 22 modules, all run by default
+# The suite is 609 tests (811 subtests) in 22 modules, all run by default
 # (0 skipped), and needs only numpy: it is qlat-free.
 # The cross-checks against a live qlat live in ``qlat/tests/`` (they depend on
 # qlat_ref as a check-time dependency), so nothing here imports qlat.

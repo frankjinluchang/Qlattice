@@ -87,7 +87,11 @@ from .cgfhmc import (
     schedule_step_weights,
     validate_schedule,
 )
-from .compressed_eigen import CompressedEigenSystemData, eigen_system_repartition
+from .compressed_eigen import (
+    CompressedEigenSystemData,
+    check_compressed_eigen_vectors,
+    eigen_system_repartition,
+)
 from .data_type import DataType, get_dtype
 from .field import (
     FieldColorMatrix,
@@ -278,6 +282,7 @@ __all__ = [
     "c_field_from_file",
     "c_field_from_schedule",
     "cgfhmc",
+    "check_compressed_eigen_vectors",
     "check_unitarity",
     "compressed_eigen",
     "data_type",

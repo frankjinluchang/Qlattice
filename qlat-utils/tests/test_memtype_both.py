@@ -32,8 +32,10 @@ def compile_header_probe(compiler, include_dir, source):
 class TestMemTypeBoth(unittest.TestCase):
     def test_api_functions_with_static_state_are_out_of_line(self):
         include_dir, _lib_dir = find_include_and_lib_dirs()
-        if not os.path.isdir(include_dir):
-            self.skipTest(f"qlat-utils headers not available at {include_dir}")
+        self.assertTrue(
+            os.path.isdir(include_dir),
+            f"qlat-utils headers are required at {include_dir}",
+        )
         header_dir = os.path.join(include_dir, "qlat-utils")
         headers = []
         for name in os.listdir(header_dir):
@@ -105,8 +107,10 @@ class TestMemTypeBoth(unittest.TestCase):
         include_dir, _lib_dir = find_include_and_lib_dirs()
         path = os.path.join(include_dir, "qlat-utils", "memory.h")
         device_path = os.path.join(include_dir, "qlat-utils", "memory-device.h")
-        if not os.path.isfile(path):
-            self.skipTest(f"qlat-utils memory.h not available at {path}")
+        self.assertTrue(
+            os.path.isfile(path),
+            f"qlat-utils memory.h is required at {path}",
+        )
         self.assertTrue(
             os.path.isfile(device_path),
             f"installed memory-device.h not available at {device_path}",
@@ -426,12 +430,17 @@ class TestMemTypeBoth(unittest.TestCase):
 
     def test_memory_header_self_contained(self):
         compiler = find_cxx()
-        if compiler is None:
-            self.skipTest("no C++ compiler available for the memory header probe")
+        self.assertIsNotNone(
+            compiler,
+            "a C++ compiler (g++/c++/clang++ or CXX) is required for the"
+            " memory header probe",
+        )
         include_dir, _lib_dir = find_include_and_lib_dirs()
         header = os.path.join(include_dir, "qlat-utils", "memory.h")
-        if not os.path.isfile(header):
-            self.skipTest(f"qlat-utils memory.h not available at {header}")
+        self.assertTrue(
+            os.path.isfile(header),
+            f"qlat-utils memory.h is required at {header}",
+        )
         probe = (
             "#include <qlat-utils/memory.h>\n"
             "\n"
@@ -500,12 +509,17 @@ class TestMemTypeBoth(unittest.TestCase):
 
     def test_memory_device_header_self_contained(self):
         compiler = find_cxx()
-        if compiler is None:
-            self.skipTest("no C++ compiler available for the memory device probe")
+        self.assertIsNotNone(
+            compiler,
+            "a C++ compiler (g++/c++/clang++ or CXX) is required for the"
+            " memory device probe",
+        )
         include_dir, _lib_dir = find_include_and_lib_dirs()
         header = os.path.join(include_dir, "qlat-utils", "memory-device.h")
-        if not os.path.isfile(header):
-            self.skipTest(f"qlat-utils memory-device.h not available at {header}")
+        self.assertTrue(
+            os.path.isfile(header),
+            f"qlat-utils memory-device.h is required at {header}",
+        )
         body = (
             "using namespace qlat;\n"
             "\n"
@@ -554,8 +568,10 @@ class TestMemTypeBoth(unittest.TestCase):
         package_dir = os.path.join(os.path.dirname(TESTS_DIR), "qlat_utils")
         header = os.path.join(package_dir, "include", "qlat-utils", "matrix.h")
         source = os.path.join(package_dir, "lib", "matrix-hmc.cpp")
-        if not (os.path.isfile(header) and os.path.isfile(source)):
-            self.skipTest("qlat-utils matrix sources not available")
+        self.assertTrue(
+            os.path.isfile(header) and os.path.isfile(source),
+            f"qlat-utils matrix sources are required at {header} and {source}",
+        )
         with open(header, "r", encoding="utf-8") as f:
             header_text = f.read()
         with open(source, "r", encoding="utf-8") as f:
@@ -618,15 +634,21 @@ class TestMemTypeBoth(unittest.TestCase):
     def test_memtype_both_cpp_contract(self):
         self.assertTrue(os.path.isfile(CPP_SOURCE), CPP_SOURCE)
         compiler = find_cxx()
-        if compiler is None:
-            self.skipTest("no C++ compiler available for the Both C++ test")
+        self.assertIsNotNone(
+            compiler,
+            "a C++ compiler (g++/c++/clang++ or CXX) is required for the Both C++ test",
+        )
         include_dir, lib_dir = find_include_and_lib_dirs()
         header = os.path.join(include_dir, "qlat-utils", "handle.h")
         library = os.path.join(lib_dir, "libqlat-utils.so")
-        if not os.path.isfile(header):
-            self.skipTest(f"qlat-utils C++ headers not available at {header}")
-        if not os.path.isfile(library):
-            self.skipTest(f"libqlat-utils.so not available at {library}")
+        self.assertTrue(
+            os.path.isfile(header),
+            f"qlat-utils C++ headers are required at {header}",
+        )
+        self.assertTrue(
+            os.path.isfile(library),
+            f"libqlat-utils.so is required at {library}",
+        )
         with tempfile.TemporaryDirectory(prefix="qlat-utils-both-cpp-") as tmpdir:
             executable = os.path.join(tmpdir, "memtype-both")
             compile_command = compiler + [

@@ -14,6 +14,10 @@ LatData, the serialization helpers and field/selection I/O.
 QAR
 ^^^
 
+The QAR container, optional companion-index validation and stale-index fallback,
+legacy header-only-base readability, and multi-volume cleanup are specified in
+:doc:`QAR archive format <qlat-utils/formats/qar>`.
+
 .. autosummary::
    :toctree: generated
 

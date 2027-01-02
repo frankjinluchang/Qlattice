@@ -691,6 +691,21 @@ Long check_file(FieldsReader& fr, const std::string& fn,
   if (not is_check_data) {
     return read_skip(fr, fn);
   }
+  // A record header can still be listed after its payload was truncated (the
+  // scan records the segment before skipping its bytes).  Check the physical
+  // file bound first so a truncated record is reported as invalid instead of
+  // tripping QFile's strict short-read assertion.
+  const auto it = fr.offsets_map.find(fn);
+  if (it == fr.offsets_map.end()) {
+    return -1;
+  }
+  if (it->second.offset_stop > fr.file_size) {
+    qwarn(fname + ssprintf(": truncated payload for fn='%s' in '%s' "
+                           "(offset_stop=%ld, file_size=%ld)",
+                           fn.c_str(), fr.path.c_str(),
+                           (long)it->second.offset_stop, (long)fr.file_size));
+    return -1;
+  }
   Coordinate total_site;
   std::vector<char> data;
   bool is_sparse_field;
@@ -794,6 +809,17 @@ void ShuffledFieldsWriter::init(const std::string& path_,
         }
       }
     } else {
+      bool is_valid_size_node = true;
+      for (Int i = 0; i < 4; ++i) {
+        if (new_size_node_[i] <= 0) {
+          is_valid_size_node = false;
+        }
+      }
+      if (not is_valid_size_node) {
+        throw std::invalid_argument(
+            "ValueError: ShuffledFieldsWriter: new_size_node with four "
+            "positive components is required when appending to a new archive");
+      }
       if (does_file_exist_sync_node(path)) {
         if (get_id_node() == 0) {
           qwarn(fname +
@@ -911,17 +937,45 @@ void ShuffledFieldsReader::init(const std::string& path_,
   }
   if (does_file_exist_qar_sync_node(path + "/index.qar")) {
     QarFile qar_index;
+    int is_index_open = 1;
+    std::string index_open_error;
     if (get_id_node() == 0) {
-      qar_index.init(path + "/index.qar", QFileMode::Read);
+      try {
+        qar_index.init(path + "/index.qar", QFileMode::Read);
+      } catch (const std::exception& e) {
+        is_index_open = 0;
+        index_open_error = e.what();
+      } catch (...) {
+        is_index_open = 0;
+        index_open_error = "unknown error";
+      }
     }
-    std::vector<std::string> fn_list;
-    std::vector<std::vector<FieldsSegmentInfo>> all_offsets_list;
-    load_all_fields_index(fn_list, all_offsets_list, qar_index);
-    qar_index.close();
-    for (Long i = 0; i < (Long)fn_list.size(); ++i) {
-      const std::string& fn = fn_list[i];
-      const std::vector<FieldsSegmentInfo>& all_offsets = all_offsets_list[i];
-      populate_fields_offsets(*this, fn, all_offsets);
+    bcast(is_index_open);
+    if (is_index_open == 0) {
+      if (get_id_node() == 0) {
+        qwarn(fname + ssprintf(": ignoring unreadable fields index '%s': %s",
+                               (path + "/index.qar").c_str(),
+                               index_open_error.c_str()));
+      }
+    } else {
+      std::vector<std::string> fn_list;
+      std::vector<std::vector<FieldsSegmentInfo>> all_offsets_list;
+      const bool is_index_ok =
+          load_all_fields_index(fn_list, all_offsets_list, qar_index);
+      if (is_index_ok) {
+        for (Long i = 0; i < (Long)fn_list.size(); ++i) {
+          const std::string& fn = fn_list[i];
+          const std::vector<FieldsSegmentInfo>& all_offsets =
+              all_offsets_list[i];
+          populate_fields_offsets(*this, fn, all_offsets);
+        }
+      }
+    }
+    try {
+      qar_index.close();
+    } catch (...) {
+      // The index is optional metadata; a failed close must not prevent the
+      // read-through fallback from opening the archive records.
     }
   }
   read_through_sync_node(*this);
@@ -1586,7 +1640,7 @@ bool populate_fields_offsets(ShuffledFieldsReader& sfr, const std::string& fn,
   return true;
 }
 
-void load_all_fields_index(
+bool load_all_fields_index(
     std::vector<std::string>& fn_list,
     std::vector<std::vector<FieldsSegmentInfo>>& all_offsets_list,
     QarFile& qar_index)
@@ -1595,24 +1649,55 @@ void load_all_fields_index(
   fn_list.clear();
   all_offsets_list.clear();
   Long num_files = 0;
+  int is_index_ok = 1;
+  std::string index_error;
   if (get_id_node() == 0) {
-    const std::vector<std::string> qar_idx_list = list(qar_index);
-    for (Long i = 0; i < (Long)qar_idx_list.size(); ++i) {
-      const std::string& qar_idx = qar_idx_list[i];
-      const std::string field_index_content = read_data(qar_index, qar_idx);
-      std::string fn;
-      std::vector<FieldsSegmentInfo> all_offsets;
-      parse_field_index(fn, all_offsets, field_index_content);
-      Qassert((Long)all_offsets.size() > 0);
-      if (num_files == 0) {
-        num_files = all_offsets.size();
-      } else {
-        Qassert(num_files == (Long)all_offsets.size());
+    try {
+      const std::vector<std::string> qar_idx_list = list(qar_index);
+      for (Long i = 0; i < (Long)qar_idx_list.size(); ++i) {
+        const std::string& qar_idx = qar_idx_list[i];
+        const std::string field_index_content = read_data(qar_index, qar_idx);
+        std::string fn;
+        std::vector<FieldsSegmentInfo> all_offsets;
+        parse_field_index(fn, all_offsets, field_index_content);
+        if (all_offsets.empty()) {
+          throw std::runtime_error("empty field index offsets");
+        }
+        if (num_files == 0) {
+          num_files = all_offsets.size();
+        } else if (num_files != (Long)all_offsets.size()) {
+          throw std::runtime_error(
+              "inconsistent number of files in field index entries");
+        }
+        fn_list.push_back(fn);
+        all_offsets_list.push_back(all_offsets);
       }
-      fn_list.push_back(fn);
-      all_offsets_list.push_back(all_offsets);
+      if (all_offsets_list.size() != fn_list.size()) {
+        throw std::runtime_error("inconsistent fields index entries");
+      }
+    } catch (const std::exception& e) {
+      is_index_ok = 0;
+      index_error = e.what();
+    } catch (...) {
+      is_index_ok = 0;
+      index_error = "unknown error";
     }
-    Qassert(all_offsets_list.size() == fn_list.size());
+    if (is_index_ok == 0) {
+      fn_list.clear();
+      all_offsets_list.clear();
+      num_files = 0;
+    }
+  }
+  bcast(is_index_ok);
+  if (is_index_ok == 0) {
+    if (get_id_node() == 0) {
+      qwarn(fname +
+            ssprintf(": ignoring malformed fields index: %s",
+                     index_error.c_str()));
+    }
+    fn_list.clear();
+    all_offsets_list.clear();
+    return false;
   }
   bcast(fn_list);
   bcast(num_files);
@@ -1624,6 +1709,7 @@ void load_all_fields_index(
                    all_offsets.size() * sizeof(FieldsSegmentInfo));
     bcast(v);
   }
+  return true;
 }
 
 void save_fields_index(QarFile& qar_index, const Long idx,

@@ -341,11 +341,11 @@ The HMC tests are split by concern:
 | `tests/test_hmc_driver.py` | `metropolis_accept`, `gm_evolve_fg_pure_gauge`, `run_hmc_evolve_pure_gauge`, `run_hmc_pure_gauge`, reversibility and RNG-tree reproducibility |
 | `tests/test_hmc_slow.py` | multi-trajectory statistics (reduced trajectory counts; runs by default) |
 
-The full suite (600 tests, 0 skipped, 783 subtests) needs only `numpy` and
-takes 41.77 s in the current default xdist run (97.90 s in a serial
-`pytest -n 0` run); the Nix install check reports 600 passed, 783 subtests in
-38.92 s.  The direct runtime environment lacks `pytest-subtests`, so direct
-runs have no subtest counts; serial mode remains supported.  The former slow
+The full suite (609 tests, 0 skipped, 811 subtests) needs only `numpy` and
+reports 609 passed / 811 subtests in 42.24 s in the current default xdist run;
+serial mode (`pytest -n 0`) remains supported, with its timing not repeated in
+this pass.  The Nix install check reports 609 passed, 811 subtests in 40.53 s,
+the same counts as the direct run.  The former slow
 module now runs by default with reduced trajectory counts; run it alone with:
 
 ```bash

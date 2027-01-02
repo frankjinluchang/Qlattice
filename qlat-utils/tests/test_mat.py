@@ -19,11 +19,9 @@ share: ``qlat_ref`` has ``ColorMatrix`` and the SU(3) helpers but no
 import unittest
 
 import numpy as np
+import qlat_ref as qr
 import qlat_utils as qu
-from tests.helpers import _NO_REF_REASON, EPS, HAS_REF, REF_EPS, QlatUtilsTestCase
-
-if HAS_REF:
-    import qlat_ref as qr
+from tests.helpers import EPS, REF_EPS, QlatUtilsTestCase
 
 ### -------------------------------------------------------------------
 
@@ -578,7 +576,6 @@ class TestMatrixKernels(QlatUtilsTestCase):
 
 ### -------------------------------------------------------------------
 
-@unittest.skipUnless(HAS_REF, _NO_REF_REASON)
 class TestMatrixParity(QlatUtilsTestCase):
     """``ColorMatrix`` and the SU(3) helpers against :mod:`qlat_ref.mat`.\n
     ``qlat_ref`` implements only the 3x3 colour matrix (there is no

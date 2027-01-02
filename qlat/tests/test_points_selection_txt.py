@@ -5,9 +5,10 @@ to be accepted as a zero-point selection because the count line was parsed with
 ``read_long``, whose failed extraction leaves 0.  The reader now validates the
 count and each point row strictly and raises ``ValueError``; valid legacy files
 still load.  These tests are rank-aware: malformed inputs are read with
-``is_sync_node=False`` so every rank validates locally (the default rank-0 read
-path has no collective error status yet), and the valid file is exercised with
-both the collective and local forms.
+``is_sync_node=False`` so every rank validates locally, and the default
+rank-0 read path propagates parse failures to every rank through the
+collective error protocol.  The valid file is exercised with both the
+collective and local forms.
 """
 
 import os
@@ -67,6 +68,7 @@ class PointsSelectionLegacyTxtTest(unittest.TestCase):
                     np.asarray(loaded.xg_arr, dtype=np.int64),
                     np.asarray(self.points, dtype=np.int64),
                 )
+        q.get_comm().Barrier()
 
     def test_binary_lati_renamed_to_txt_raises_value_error(self):
         lati_path = os.path.join(self.directory, "psel.lati")
@@ -79,11 +81,10 @@ class PointsSelectionLegacyTxtTest(unittest.TestCase):
         target = q.PointsSelection()
         with self.assertRaises(ValueError):
             target.load(bad_path, geo=self.geo, is_sync_node=False)
-        # The default rank-0 read path is safe to exercise at one rank only:
-        # it parses before its broadcast and has no collective error status.
-        if q.get_num_node() == 1:
-            with self.assertRaises(ValueError):
-                q.PointsSelection().load(bad_path, geo=self.geo)
+        # The default rank-0 read path broadcasts a parse failure so every
+        # rank raises instead of leaving the other ranks waiting in bcast.
+        with self.assertRaises(ValueError):
+            q.PointsSelection().load(bad_path, geo=self.geo)
 
     def test_malformed_count_lines_and_rows_raise_value_error(self):
         cases = {

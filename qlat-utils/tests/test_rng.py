@@ -26,11 +26,9 @@ import pickle
 import unittest
 
 import numpy as np
+import qlat_ref as qr
 import qlat_utils as qu
-from tests.helpers import _NO_REF_REASON, HAS_REF, REF_EPS, QlatUtilsTestCase
-
-if HAS_REF:
-    import qlat_ref as qr
+from tests.helpers import REF_EPS, QlatUtilsTestCase
 
 RngState = qu.RngState
 
@@ -436,7 +434,6 @@ class TestRngDataSignature(QlatUtilsTestCase):
 
 ### -------------------------------------------------------------------
 
-@unittest.skipUnless(HAS_REF, _NO_REF_REASON)
 class TestRngParity(QlatUtilsTestCase):
     """The shared ``RngState`` surface against :mod:`qlat_ref.rng`.\n
     Both packages implement the same SHA-256 counter generator, so the integer

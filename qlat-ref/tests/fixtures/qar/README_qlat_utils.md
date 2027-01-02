@@ -32,12 +32,12 @@ first segment because its header-only base volume's offset plus 500 exceeds 170:
 the base is 28 bytes (format line only), `.v1` is 552 bytes (the only segment),
 and the index has a single entry for volume 1, entry 0.
 
-This fixture freezes that known `qlat-utils` edge. `qlat_utils` itself fails to
-parse this `.idx` (it requires the first indexed volume/entry sequence to start
-at volume 0); `qlat_ref` deliberately accepts it (its index-entry ordering is
-lenient) and its writer deliberately does **not** reproduce it: a first segment
-larger than the limit stays on the non-empty base file, which `qlat_utils` reads
-correctly.
+This fixture freezes that known legacy `qlat-utils` shape: a header-only base,
+the only segment in `.v1`, and an index whose first entry is volume 1.  The
+current `qlat_utils` writer keeps an oversized first segment on the non-empty
+base (with an index beginning at volume 0), so it no longer reproduces this
+shape; both the current `qlat_utils` parser and the `qlat_ref` reader still
+accept the legacy shape.  The fixture bytes are unchanged.
 
 SHA256:
 

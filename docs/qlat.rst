@@ -136,20 +136,20 @@ Self-Checks
 -----------
 
 The tests are a standard-library ``unittest`` suite in ``qlat/tests/`` — the
-current default verification reports **19 test modules, 304 tests / 1233
-subtests** (Nix install check **304 passed, 1233 subtests** in the default environment, 0 skipped/0 xfailed; direct suite **304 passed**,
-no subtest count in the runtime environment). The per-module collection is ``test_alias_removal.py`` 1,
+current default verification reports **21 test modules, 329 tests / 1541 subtests** (Nix install check **329 passed, 1541 subtests** in the default environment; full-suite direct runs at 2/4/8 ranks report 329 tests / 1543 subtests per rank, both 0 skipped/0 xfailed). The per-module collection is ``test_alias_removal.py`` 1,
 ``test_compressed_eigen.py`` 21, ``test_constvector_contract.py`` 5,
 ``test_fft_cpp_contract.py`` 2,
 ``test_fft_selected_shuffle.py`` 18, ``test_field_archive_empty_sparse.py`` 5,
-``test_field_io_format.py`` 16,
+``test_field_io_format.py`` 17, ``test_field_io_integrity.py`` 12,
+``test_field_io_types.py`` 12,
 ``test_field_public_api.py`` 4, ``test_field_reduce.py`` 10,
 ``test_geometry_cow.py`` 11,
 ``test_lat_data.py`` 68, ``test_memory_policy.py`` 6,
 ``test_mem_type_api.py`` 18, ``test_memtype_both_contract.py`` 6,
 ``test_mpi.py`` 32, ``test_path_guard.py`` 15, ``test_points_selection_txt.py`` 4,
 ``test_ref_interface_parity.py`` 16 and
-``test_ref_parity.py`` 46 (sum 304).
+``test_ref_parity.py`` 46 (sum 329; the 16 interface-parity tests expand to
+143 subtests).
 ``test_lat_data.py`` has 68 tests (including the 4 ``TestCoordinateContainers``
 tests, the 2 ``TestGenericFieldCythonGuards`` tests,
 ``TestSelectedPointsAdapter.test_pselprop_default_multiplicity_advanced_setitem``,
@@ -173,7 +173,35 @@ contract in ``test_memory_policy.cpp``); and
 example guards including ``test_no_field_selected_view_apis``, a C++ contract
 compile/run harness, a Python ``swap_sp_cast`` return/immutability check, and
 ``test_copy_without_data_allocates_fresh_metadata_preserving_objects``); all
-static guard tests pass against the headers. Current evidence is the task-82 final-gate default verification: the final rebuild (13 builds) and the full `--group tests` gate (11 builds) both exit 0, and the Nix install checks report qlat-utils **710 passed, 3357 subtests**, qlat **304 passed, 1233 subtests**, qlat-ref **600 passed, 783 subtests** (38.92 s) and repo-tests **7 passed, 2 subtests** (0 skipped). Direct suites report the same test counts (the runtime environment lacks `pytest-subtests`, so direct runs have no subtest counts). The task-67 reduction change was additionally checked in a local `--variant cuda` build: the Nix install check reported qlat **274 passed, 1133 subtests** with the accelerator path on the host GPU, the focused direct run of `test_field_reduce.py` in that environment reported **10 passed, 80 subtests**, and the affected `--cuda` examples (`gf-flow-topo`, `gf-utils`, `field-utils`, `hmc-pions`, `cqlat-fthmc`, `cqlat-selected-field`, `gauge-fixing`, `flow-and-smear`, `smear-api`) plus C++ `field-rng-tests` all passed with zero reference `.log`/`.log.json` changes; cudasupport was not rerun. `lint.py --check` on changed files reports no changes needed and `git diff --check` is clean.
+static guard tests pass against the headers.
+
+The field-IO coverage is in ``test_field_io_types.py`` (12 tests: all 23
+canonical dtypes through local dense/selected files and archives,
+endianness for all types, precision conversion and mismatch rejection for the
+19 precision-capable types, and fresh/old-fixture ``FieldSelection``) and
+``test_field_io_integrity.py`` (12 tests): archive
+append/duplicate/truncate/repair, missing/stale/malformed index fallback,
+cross-partition archives, ``LatData`` CRC rejection, compressed-eigen
+repartition, and NERSC/CPS failure paths).  Its two crafted-archive tests cover
+a dense ``RealD`` payload not divisible by ``sizeof(M)=8`` and a sparse
+selected archive whose node block sizes are 1 and 2; the latter also covers
+the cross-rank selected-shard multiplicity fix, which compares all ranks'
+nonzero block sizes before broadcasting multiplicity so the intended
+collective ``ValueError`` is raised on every rank.  The crafted selected test
+still gives every rank a selected point, so the separate
+empty-local-selected-shard loader defect is not claimed fixed.
+``test_field_io_format.py`` now
+has 17 tests, including ``test_archive_selected_field_empty_local_selection``;
+its former erased-I/O skip guards are hard assertions.  No test in the suite
+uses a skip or xfail mechanism: rank-dependent branches use
+``q.get_num_node()`` and every test executes at each rank.  The qlat Nix
+``postCheck`` now runs the full suite at 2, 4, and 8 ranks (329 tests / 1543
+subtests per rank, 0 skipped; 47.10 s, 52.51–52.53 s, and 58.27–58.29 s per
+rank).  Direct full-suite runs peaked at 48.74/90.64/163.82 MiB of ``TMPDIR``
+and the full-suite gate adds about 2.6 min compared with the previous targeted
+IO subset.
+
+Current evidence is the task-109 final-gate default verification: the final rebuild (13 builds, 9m46s) and the full `--group tests` gate (11 builds, 4m15s) both exit 0, and the Nix install checks report qlat-utils **740 passed, 3378 subtests** (11.44 s), qlat **329 passed, 1541 subtests** (20.49 s), qlat-ref **609 passed, 811 subtests** (40.53 s) and repo-tests **10 passed, 13 subtests** (7.95 s), all with 0 skipped. The qlat Nix `postCheck` now runs the full suite at 2, 4, and 8 ranks (329 tests / 1543 subtests per rank; 47.10 s, 52.51–52.53 s, and 58.27–58.29 s per rank, 0 skipped), replacing the targeted IO subset; direct full-suite runs used wall 52.935/56.041/62.812 s and peaked at 48.74/90.64/163.82 MiB of `TMPDIR` at 2/4/8 ranks, and the full-suite gate adds about 2.6 min. The qlat-utils direct checkout reports the same **740 passed, 3378 subtests** as the Nix check; the 11-subtest filesystem-dependent gap is gone, and the three external-source guards now run in `repo-tests/test_latdata_external_source_guards.py` (3 tests / 11 subtests, auto-discovered by `nixpkgs/qlat-repo-tests.nix`). The task-109 docs build reads 503 files with 0 warnings/errors, all five examples pass, QAR interop passes in both directions and the tree snapshot is unchanged; `lint.py --check` reports no changes needed and `git diff --check` is clean. The task-67 reduction change was additionally checked in a local `--variant cuda` build: the Nix install check reported qlat **274 passed, 1133 subtests** with the accelerator path on the host GPU, the focused direct run of `test_field_reduce.py` in that environment reported **10 passed, 80 subtests**, and the affected `--cuda` examples (`gf-flow-topo`, `gf-utils`, `field-utils`, `hmc-pions`, `cqlat-fthmc`, `cqlat-selected-field`, `gauge-fixing`, `flow-and-smear`, `smear-api`) plus C++ `field-rng-tests` all passed with zero reference `.log`/`.log.json` changes; cudasupport was not rerun. `lint.py --check` on changed files reports no changes needed and `git diff --check` is clean.
 
 Previous evidence for the CUDA-memory fix, geometry-box `Both`, LatData MPI shared-copy, smear/prop_smear box-Both, `IsBasicFieldType<uint8_t>` removal and template-Cython removal pass was the template-Cython removal build: the final default build (`tmp/task-cython-template-default2.log`, exit 0, 11 builds, result `/nix/store/ckc8jci4j42yjmkg63i20qnmfa0nry96-qlat-jhub-env`) reports qlat **195 passed, 2 skipped, 592 subtests** in 8.57 s; qlat-utils **693 passed, 3078 subtests** in 9.52 s from `tmp/task-cython-template-default1.log` (source/tests unchanged since; default2 reuses the qlat-utils store result). The template-Cython machinery is removed: `qlat/qlat/tempita.py` and `qlat-utils/qlat_utils/tempita.py` are deleted; the former `c.py` template is removed and `qlat/qlat/c.py` is now a plain checked-in loader installed directly by `qlat/qlat/meson.build` in `py_files` (no `custom_target`); there are no `.pyx.in`/`.pxd.in` templates or Tempita references left, and all Cython sources are plain `.pyx`/`.pxd`. The plain `c.py` keeps a load-bearing import order (`.mpi` before `.field_base`; `field_base -> mpi_utils -> mpi -> mpi_utils`) with `# ruff: noqa: I001`: Ruff sorting broke `pythonImportsCheck` in the intermediate build (`tmp/task-cython-template-default1.log`: `ImportError: cannot import name glb_sum`), while the final build's `pythonImportsCheck = ["qlat"]` verifies the import. Tests/guards are updated for plain `.pyx`/`.pxd` suffixes and the `lib/libqlat.so`/`lib/libqlat.dylib` built-tree marker (`_path_guard.py`, `test_path_guard.py`, `__init__.py`, `test_lat_data.py`, `test_memtype_both_contract.py`, qlat-utils `test_memtype_both.py`); `test_lat_data_compat.py` drops the `.pyx.in`/`.pxd.in` absence loop, `test_packaging.py` drops the tempita `BUILD_ONLY_MODULES` exclusion/test, and `examples-py/cqlat-fields.py` points at `c.py`. qlat-utils test count drops from 694 tests/3083 subtests to **693 tests/3078 subtests** (one tempita-only packaging test and template-only subtests removed); qlat remains **197 tests** (46 + 16 + 32 + 15 + 66 + 5 + 6 + 11; no new tests/examples). Source-state final lint and diff checks are clean (`tmp/task-cython-template-lint-final.log`: `No changes needed.`; `tmp/task-cython-template-diffcheck-final.log`); no CUDA/cudasupport builds were run for this change (default requested; the gate will verify); the full `--group tests` gate was **held**; this docs-only pass makes no source/test/example/commit edits and does not rerun builds, tests, lint, the full-tree diff or the gate. The final default build's docs derivation ran before this docs-only template-reference update; the updated pages are docs-only changes. Test details: qlat-utils remains **22 modules, 693 tests / 3078 subtests** (existing `TestExtendedDataTypeClass` 2 tests, the DataView/DataType/LatData static guards, and the uint8_t raw-byte field-trait guard remain) and qlat remains **197 tests** (8 modules: `test_ref_parity.py` 46 including `TestSmearParity.test_prop_smear_standard_constant_field_is_preserved`, `TestCoordinateContainers` 4, `TestGenericFieldCythonGuards` 2, `TestSelectedPointsAdapter.test_pselprop_default_multiplicity_advanced_setitem`, `test_geometry_cow.py` 11, and `TestGlbSumLatData.test_glb_sum_method_preserves_source`); the C++ `examples-cpp/lat-data` probe still verifies shared copy construction and independent deep assignment. Previous evidence is historical: the `IsBasicFieldType<uint8_t>` removal / compressed-eigen Char build (`tmp/task-uint8-default5.log`, exit 0, 11 builds: qlat 195+2 skipped/592 subtests in 8.58 s; qlat-utils cached from `tmp/task-uint8-default3.log` 694 passed/3083 subtests in 9.41 s; direct final-env `tmp/task-uint8-qlat-utils-final.log` 694 passed in 8.86 s; `CompressedEigenSystemData : FieldT<Char>`; probe `tmp/task-uint8-compressed-probe-run-final.log` CHECK `compressed-eigen Char storage: end_offset=18704 bytes=18704 crc=1919076941 roundtrip=true`; the uint8_t trait/test-guard updates); the smear-fix build (`tmp/task202f-smear-fix-default1.log`, `-cuda1.log`, `-cudasupport1.log`, each exit 0, 11 builds: qlat 195+2 skipped/592 subtests in 8.44/25.33/25.25 s; qlat-utils unchanged/cache-hit from LatData-MPI evidence 694/3083 in 9.12/37.94 s) with 4-rank `smear-tests` passes, 2-rank `prop-smear`/`smear-api` passes and `TestSmearParity` pre/post-fix runs; the LatData-MPI-copy build (`tmp/latdata-mpi-copy-default1.log`, exit 0, 12 builds: qlat-utils 694/3083 in 9.12 s, qlat 194+2 skipped/590 in 8.43 s; `tmp/latdata-mpi-copy-cuda1.log`, exit 0, 12 builds: qlat-utils-cuda 694/3083 in 37.94 s, qlat-cuda 194+2 skipped/590 in 24.24 s) with 2-rank `glb_sum`/`test_lat_data.py`/docs-lat_data passes; the geometry-build default/CUDA runs (`tmp/geobox-build-default4.log`: qlat-utils 694/3083 in 9.14 s, qlat 193+2 skipped/584 in 8.65 s; `tmp/geobox-build-cuda1.log`: qlat-utils-cuda 694/3083 in 39.19 s, qlat-cuda 193+2 skipped/584 in 24.26 s) and their example passes (`tmp/geobox-qtopo-cuda.log`, `tmp/geobox-lat-data-default2.log`, `tmp/geobox-lat-data-cuda2.log`); the pre-geometry build14 evidence (`tmp/build-current14.log`, `tmp/build-current14-cuda.log`: qlat-utils 694/3083 in 9.14/38.02 s, qlat 193+2 skipped/584 in 7.75/22.74 s) and the old C++ `lat-data --cuda` run in `tmp/geobox-lat-data-cuda.log` (wrapper exit 0 but 2 probe failures) are also historical; the earlier targeted serial CUDA rerun of 3 tests (build14) was not rerun for later passes. The previous build10
 evidence (``tmp/build-current10.log``: 192 passed, 2 skipped, 584 subtests in
@@ -234,10 +262,11 @@ remaining modules are ``test_alias_removal.py`` 1,
 ``test_compressed_eigen.py`` 21, ``test_fft_cpp_contract.py`` 2,
 ``test_fft_selected_shuffle.py`` 18,
 ``test_field_archive_empty_sparse.py`` 5,
-``test_field_io_format.py`` 16, ``test_field_public_api.py`` 4,
+``test_field_io_format.py`` 17, ``test_field_io_integrity.py`` 12,
+``test_field_io_types.py`` 12, ``test_field_public_api.py`` 4,
 ``test_field_reduce.py`` 10, ``test_mem_type_api.py`` 18,
-``test_memory_policy.py`` 6 and ``test_points_selection_txt.py`` 4 (sum 304
-across all 19 modules).
+``test_memory_policy.py`` 6 and ``test_points_selection_txt.py`` 4 (sum 329
+across all 21 modules).
 These are the cross-checks that used to live in ``qlat-ref/tests/``; ``qlat``
 owns them because it is the package that depends on ``qlat_ref``, now as an
 unconditional check-time dependency.  The suite is part of the source tree and
@@ -322,7 +351,13 @@ unconditionally, so a missing package is a collection error rather than a skip.
 
 The nix derivation runs the same suite as an install check with
 ``pytestCheckHook`` + pytest + pytest-xdist (plus ``mpiCheckPhaseHook``), so a
-failing test fails the nix build; the ``-pypi`` variants skip the check because
+failing test fails the nix build.  Its ``postCheck`` also runs the
+full suite at 2, 4, and 8 ranks with ``mpiexec -n N --oversubscribe --bind-to none
+python3 -m pytest -n 0 -p no:cacheprovider -v``, reporting 329 tests / 1543
+subtests per rank and 0 skipped in 47.10 s, 52.51–52.53 s, and 58.27–58.29 s per
+rank; this replaces the previous targeted IO subset and adds about 2.6 min to
+the gate.
+The ``-pypi`` variants skip the check because
 the released sdists carry no ``tests/``.  In the ``./scripts`` flow,
 ``./scripts/qlat-tests.sh`` runs the suite in the configured prefix (do not
 confuse it with ``./scripts/qlat-test.sh``, which runs a single example).
